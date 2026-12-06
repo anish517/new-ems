@@ -2524,7 +2524,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               ],
             ),
             const SizedBox(height: 12),
-            ..._myCorrectionRequests.map((req) => _CorrectionRequestTile(
+            ..._myCorrectionRequests.map((req) => CorrectionRequestTile(
                 req: req, isAdmin: false, onAction: null)),
           ] else ...[
             const SizedBox(height: 20),
@@ -3323,7 +3323,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           ..._adminCorrectionRequests.map(
             (req) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: _CorrectionRequestTile(
+              child: CorrectionRequestTile(
                 req: req,
                 isAdmin: true,
                 onAction: (action, note) =>
@@ -4127,22 +4127,23 @@ class _StatBox extends StatelessWidget {
   }
 }
 
-class _CorrectionRequestTile extends StatefulWidget {
+class CorrectionRequestTile extends StatefulWidget {
   final Map req;
   final bool isAdmin;
   final Future<void> Function(String action, String adminNote)? onAction;
 
-  const _CorrectionRequestTile({
+  const CorrectionRequestTile({
+    super.key,
     required this.req,
     required this.isAdmin,
     required this.onAction,
   });
 
   @override
-  State<_CorrectionRequestTile> createState() => _CorrectionRequestTileState();
+  State<CorrectionRequestTile> createState() => _CorrectionRequestTileState();
 }
 
-class _CorrectionRequestTileState extends State<_CorrectionRequestTile> {
+class _CorrectionRequestTileState extends State<CorrectionRequestTile> {
   late final TextEditingController _noteCtrl;
   bool _isProcessing = false;
 
@@ -4196,6 +4197,13 @@ class _CorrectionRequestTileState extends State<_CorrectionRequestTile> {
     final checkOut = widget.req['requested_check_out']?.toString();
     final reason = widget.req['reason']?.toString() ?? '-';
     final adminNote = widget.req['admin_note']?.toString();
+    final monthlyCount = widget.req['monthly_correction_count'];
+    final maxFreeCorrections = widget.req['max_free_corrections'] ?? 2;
+    final exceedsMonthlyLimit = widget.req['exceeds_monthly_limit'] == true;
+    final countInt = monthlyCount is int
+        ? monthlyCount
+        : int.tryParse('${monthlyCount ?? 0}') ?? 0;
+    final correctionWord = countInt == 1 ? 'correction' : 'corrections';
     final isDark = context.isDark;
 
     return Container(
@@ -4243,105 +4251,28 @@ class _CorrectionRequestTileState extends State<_CorrectionRequestTile> {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 2,
                   children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      children: [
-                        Text(
-                          employeeName,
-                          style: TextStyle(
-                              fontWeight: FontWeight.w900,
-                              fontSize: 15,
-                              color: context.textPrimary),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (employeeEmail != null &&
-                            employeeEmail.isNotEmpty &&
-                            employeeEmail != 'null')
-                          Text(
-                            '($employeeEmail)',
-                            style: const TextStyle(
-                                fontSize: 11.5, color: AppColors.textSecondary),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
+                    Text(
+                      employeeName,
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          color: context.textPrimary),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 3),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 5,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Iconsax.calendar_1,
-                                size: 14, color: AppColors.textSecondary),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'Target Date: $requestedDate',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 12.5,
-                                    color: context.textPrimary),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (widget.req['exceeds_monthly_limit'] == true)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: AppColors.error.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(7),
-                              border: Border.all(
-                                color: AppColors.error.withValues(alpha: 0.35),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Iconsax.warning_2,
-                                    size: 12, color: AppColors.error),
-                                const SizedBox(width: 4),
-                                Text(
-                                  '${widget.req['monthly_correction_count'] ?? 0} corrections this mo (Limit: ${widget.req['max_free_corrections'] ?? 2})',
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.error,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        else if (widget.isAdmin &&
-                            widget.req['monthly_correction_count'] != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withValues(alpha: 0.09),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '${widget.req['monthly_correction_count']}/${widget.req['max_free_corrections'] ?? 2} this mo',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.primary,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                    if (employeeEmail != null &&
+                        employeeEmail.isNotEmpty &&
+                        employeeEmail != 'null')
+                      Text(
+                        '($employeeEmail)',
+                        style: const TextStyle(
+                            fontSize: 11.5, color: AppColors.textSecondary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                   ],
                 ),
               ),
@@ -4364,7 +4295,83 @@ class _CorrectionRequestTileState extends State<_CorrectionRequestTile> {
             ],
           ),
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
+
+          // ── Target Date & Monthly Correction Limit ────────────────────────
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Iconsax.calendar_1,
+                      size: 14, color: AppColors.textSecondary),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      'Target Date: $requestedDate',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12.5,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (exceedsMonthlyLimit)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.error.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: AppColors.error.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Iconsax.warning_2,
+                          size: 13, color: AppColors.error),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          '${monthlyCount ?? 0} $correctionWord this month (Limit: $maxFreeCorrections)',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.error,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else if (widget.isAdmin && monthlyCount != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.09),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Text(
+                    '$monthlyCount/$maxFreeCorrections this month',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
 
           // ── Requested Shift Times ─────────────────────────────────────────
           if (checkIn != null || checkOut != null) ...[
