@@ -64,6 +64,8 @@ class NetSalarySerializer(serializers.Serializer):
     tds = serializers.FloatField(required=False)
     ssf = serializers.FloatField(required=False)
     epf = serializers.FloatField(required=False)
+    is_month_completed = serializers.BooleanField(required=False)
+    already_issued = serializers.BooleanField(required=False)
 
 
 class SalaryTaxBandSerializer(serializers.ModelSerializer):

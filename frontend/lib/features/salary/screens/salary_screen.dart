@@ -1757,6 +1757,7 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
   }
 
   void _showIssueSalarySheet(BuildContext ctx) {
+    final globalDate = ref.read(nepaliDateProvider);
     showModalBottomSheet(
       context: ctx,
       isScrollControlled: true,
@@ -1765,9 +1766,11 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (sheetCtx) => _CreateSalarySheet(
+      builder: (sheetCtx) => CreateSalarySheet(
         salaries: _allSalaries,
         employees: _employees,
+        initialYear: globalDate.year,
+        initialMonth: globalDate.month,
         onCreated: _loadData,
       ),
     );
@@ -1775,28 +1778,63 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
 }
 
 // ─── Shared Components ────────────────────────────────────────────────────────
-class _CreateSalarySheet extends StatefulWidget {
+class CreateSalarySheet extends StatefulWidget {
   final List salaries;
   final List employees;
   final VoidCallback onCreated;
-  const _CreateSalarySheet({
+  final int? initialYear;
+  final int? initialMonth;
+  final NepaliDateTime? currentDateOverride;
+  final List<dynamic>? initialFiscalYears;
+  final Future<Map<String, dynamic>> Function(
+    int salaryId,
+    String date,
+    Map<String, String> overrides,
+  )? fetchNetSalary;
+  final Future<void> Function(Map<String, dynamic> payload)? submitSalary;
+
+  const CreateSalarySheet({
+    super.key,
     required this.salaries,
     required this.employees,
     required this.onCreated,
+    this.initialYear,
+    this.initialMonth,
+    this.currentDateOverride,
+    this.initialFiscalYears,
+    this.fetchNetSalary,
+    this.submitSalary,
   });
+
   @override
-  State<_CreateSalarySheet> createState() => _CreateSalarySheetState();
+  State<CreateSalarySheet> createState() => _CreateSalarySheetState();
 }
 
-class _CreateSalarySheetState extends State<_CreateSalarySheet> {
+class _CreateSalarySheetState extends State<CreateSalarySheet> {
+  static const List<String> _nepaliMonths = [
+    '',
+    'Baishakh',
+    'Jestha',
+    'Ashadh',
+    'Shrawan',
+    'Bhadra',
+    'Ashwin',
+    'Kartik',
+    'Mangsir',
+    'Poush',
+    'Magh',
+    'Falgun',
+    'Chaitra',
+  ];
+
   List _fiscalYears = [];
   int? _selSalaryId;
   int? _selFiscalYear;
-  String _date = () {
-    final now = NepaliDateTime.now();
-    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-  }();
+  late NepaliDateTime _today;
+  late int _selYear;
+  late int _selMonth;
   Map<String, dynamic>? _netSalaryInfo;
+  String? _previewError;
   final TextEditingController _netSalaryController = TextEditingController();
   final TextEditingController _incentiveController =
       TextEditingController(text: '0');
@@ -1809,6 +1847,43 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
   String _emailPreference = 'official';
   bool _loading = true;
   bool _saving = false;
+
+  String _monthName(int month) =>
+      (month >= 1 && month <= 12) ? _nepaliMonths[month] : '$month';
+
+  List<int> get _availableYears =>
+      List<int>.generate(6, (index) => _today.year - index);
+
+  List<int> _availableMonthsForYear(int year) {
+    final maxMonth = year == _today.year ? _today.month : 12;
+    return List<int>.generate(maxMonth, (index) => index + 1);
+  }
+
+  String get _date {
+    final day = (_selYear == _today.year && _selMonth == _today.month)
+        ? _today.day
+        : NepaliDateTime(_selYear, _selMonth).totalDays;
+    return '$_selYear-${_selMonth.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
+  }
+
+  bool get _isMonthCompletedLocally {
+    if (_selYear < _today.year) return true;
+    if (_selYear == _today.year && _selMonth < _today.month) return true;
+    if (_selYear == _today.year && _selMonth == _today.month) {
+      return _today.day >= NepaliDateTime(_selYear, _selMonth).totalDays;
+    }
+    return false;
+  }
+
+  bool get _isMonthCompleted {
+    if (_netSalaryInfo != null &&
+        _netSalaryInfo!.containsKey('is_month_completed')) {
+      return _netSalaryInfo!['is_month_completed'] == true;
+    }
+    return _isMonthCompletedLocally;
+  }
+
+  bool get _alreadyIssued => _netSalaryInfo?['already_issued'] == true;
 
   @override
   void dispose() {
@@ -1825,34 +1900,67 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
   @override
   void initState() {
     super.initState();
-    _loadFiscalYears();
+    _today = widget.currentDateOverride ?? NepaliDateTime.now();
+
+    int initYear = widget.initialYear ?? _today.year;
+    int initMonth = widget.initialMonth ?? _today.month;
+    if (initYear > _today.year) {
+      initYear = _today.year;
+      initMonth = _today.month;
+    } else if (initYear < _today.year - 5) {
+      initYear = _today.year;
+      initMonth = _today.month;
+    } else if (initYear == _today.year && initMonth > _today.month) {
+      initMonth = _today.month;
+    }
+    if (initMonth < 1 || initMonth > 12) {
+      initMonth = _today.month;
+    }
+    _selYear = initYear;
+    _selMonth = initMonth;
+
+    if (widget.initialFiscalYears != null) {
+      _fiscalYears = List<dynamic>.from(widget.initialFiscalYears!);
+      _loading = false;
+      _autoSelectMatchingFiscalYear(force: true);
+    } else {
+      _loadFiscalYears();
+    }
   }
 
-  void _autoSelectMatchingFiscalYear() {
+  void _clearCalculationOverrides() {
+    _holidaysController.clear();
+    _ssfController.clear();
+    _epfController.clear();
+    _tdsController.clear();
+    _netSalaryController.clear();
+    _previewError = null;
+  }
+
+  void _autoSelectMatchingFiscalYear({bool force = false}) {
     if (_fiscalYears.isEmpty) return;
     try {
-      final parts = _date.split('-');
-      if (parts.length >= 2) {
-        final year = int.parse(parts[0]);
-        final month = int.parse(parts[1]);
-        final startYear = month >= 4 ? year : (year - 1);
-        final expectedTitleShort =
-            '$startYear/${(startYear + 1).toString().substring(2)}';
-        final expectedTitleLong = '$startYear/${startYear + 1}';
+      final startYear = _selMonth >= 4 ? _selYear : (_selYear - 1);
+      final expectedTitleShort =
+          '$startYear/${(startYear + 1).toString().substring(2)}';
+      final expectedTitleLong = '$startYear/${startYear + 1}';
 
-        final match = _fiscalYears.firstWhere(
-          (f) {
-            final t = (f['title'] ?? '').toString().replaceAll(' ', '');
-            return t.contains(expectedTitleShort) ||
-                t.contains(expectedTitleLong) ||
-                t.startsWith('$startYear');
-          },
-          orElse: () => null,
-        );
-        if (match != null && _selFiscalYear == null) {
+      final match = _fiscalYears.firstWhere(
+        (f) {
+          final t = (f['title'] ?? '').toString().replaceAll(' ', '');
+          return t.contains(expectedTitleShort) ||
+              t.contains(expectedTitleLong) ||
+              t.startsWith('$startYear');
+        },
+        orElse: () => null,
+      );
+      if (match != null && (force || _selFiscalYear == null)) {
+        if (mounted) {
           setState(() {
             _selFiscalYear = match['id'];
           });
+        } else {
+          _selFiscalYear = match['id'];
         }
       }
     } catch (_) {}
@@ -1867,7 +1975,7 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
             fRes.data is List ? fRes.data : (fRes.data['results'] ?? []);
         _loading = false;
       });
-      _autoSelectMatchingFiscalYear();
+      _autoSelectMatchingFiscalYear(force: true);
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -1988,32 +2096,50 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
 
   Future<void> _loadNetSalary({bool clear = true}) async {
     if (_selSalaryId == null) return;
-    if (clear) setState(() => _netSalaryInfo = null);
+    if (clear) {
+      setState(() {
+        _netSalaryInfo = null;
+        _previewError = null;
+      });
+    }
     try {
-      String url =
-          '/api/salary-management/net-salary/$_selSalaryId/?date=$_date';
+      final overrides = <String, String>{};
       if (_holidaysController.text.trim().isNotEmpty) {
-        url += '&holidays=${_holidaysController.text.trim()}';
+        overrides['holidays'] = _holidaysController.text.trim();
       }
       if (_ssfController.text.trim().isNotEmpty) {
-        url += '&ssf=${_ssfController.text.trim()}';
+        overrides['ssf'] = _ssfController.text.trim();
       }
       if (_epfController.text.trim().isNotEmpty) {
-        url += '&epf=${_epfController.text.trim()}';
+        overrides['epf'] = _epfController.text.trim();
       }
       if (_tdsController.text.trim().isNotEmpty) {
-        url += '&tds=${_tdsController.text.trim()}';
+        overrides['tds'] = _tdsController.text.trim();
       }
       if (_incentiveController.text.trim().isNotEmpty) {
-        url += '&incentive=${_incentiveController.text.trim()}';
+        overrides['incentive'] = _incentiveController.text.trim();
       }
       if (_bonusController.text.trim().isNotEmpty) {
-        url += '&bonus=${_bonusController.text.trim()}';
+        overrides['bonus'] = _bonusController.text.trim();
       }
-      final res = await ApiService().get(url);
+
+      late final Map<String, dynamic> data;
+      if (widget.fetchNetSalary != null) {
+        data = await widget.fetchNetSalary!(_selSalaryId!, _date, overrides);
+      } else {
+        String url =
+            '/api/salary-management/net-salary/$_selSalaryId/?date=$_date';
+        overrides.forEach((key, value) {
+          url += '&$key=$value';
+        });
+        final res = await ApiService().get(url);
+        data = Map<String, dynamic>.from(res.data as Map);
+      }
+
       if (mounted) {
         setState(() {
-          _netSalaryInfo = res.data;
+          _previewError = null;
+          _netSalaryInfo = data;
           _netSalaryController.text =
               (_netSalaryInfo!['net_salary'] ?? '').toString();
           _holidaysController.text =
@@ -2023,7 +2149,14 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
           _epfController.text = (_netSalaryInfo!['epf'] ?? '').toString();
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _netSalaryInfo = null;
+          _previewError = ApiService.getErrorMessage(e);
+        });
+      }
+    }
   }
 
   String _empName(int empId) {
@@ -2037,11 +2170,12 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
   }
 
   Future<void> _save() async {
-    if (_selSalaryId == null || _selFiscalYear == null) return;
+    if (_selSalaryId == null || _selFiscalYear == null || _alreadyIssued) {
+      return;
+    }
     setState(() => _saving = true);
     try {
-      await ApiService()
-          .post('/api/salary-management/transactions/organization/', data: {
+      final payload = <String, dynamic>{
         'salary': _selSalaryId,
         'fiscal_year': _selFiscalYear,
         'date': _date,
@@ -2054,7 +2188,15 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
         'ssf': _ssfController.text.trim(),
         'epf': _epfController.text.trim(),
         'tds': _tdsController.text.trim(),
-      });
+      };
+      if (widget.submitSalary != null) {
+        await widget.submitSalary!(payload);
+      } else {
+        await ApiService().post(
+          '/api/salary-management/transactions/organization/',
+          data: payload,
+        );
+      }
       if (!mounted) return;
       Navigator.pop(context);
       widget.onCreated();
@@ -2077,14 +2219,23 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              Icon(icon, size: 16, color: context.textSecondary),
-              const SizedBox(width: 8),
-              Text(label,
-                  style: TextStyle(color: context.textSecondary, fontSize: 13)),
-            ],
+          Expanded(
+            child: Row(
+              children: [
+                Icon(icon, size: 16, color: context.textSecondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    style:
+                        TextStyle(color: context.textSecondary, fontSize: 13),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           SizedBox(
             width: 90,
             child: TextFormField(
@@ -2129,12 +2280,15 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Issue Monthly Salary',
-                style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: context.textPrimary),
+              Expanded(
+                child: Text(
+                  'Issue Monthly Salary',
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: context.textPrimary),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               IconButton(
                 onPressed: () => Navigator.pop(context),
@@ -2173,7 +2327,10 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
                       ))
                   .toList(),
               onChanged: (v) {
-                setState(() => _selSalaryId = v);
+                setState(() {
+                  _selSalaryId = v;
+                  _clearCalculationOverrides();
+                });
                 _loadNetSalary();
               },
             ),
@@ -2225,19 +2382,173 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
               ],
             ),
             const SizedBox(height: 12),
-            TextFormField(
-              initialValue: _date,
-              decoration: const InputDecoration(
-                labelText: 'Month Date (B.S. YYYY-MM-DD)',
-                prefixIcon: Icon(Iconsax.calendar, size: 18),
-              ),
-              keyboardType: TextInputType.datetime,
-              onChanged: (v) {
-                _date = v;
-                _autoSelectMatchingFiscalYear();
-                if (v.length == 10) _loadNetSalary();
-              },
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    key: const Key('payroll_year_dropdown'),
+                    // ignore: deprecated_member_use
+                    value: _selYear,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payroll Year (B.S.)',
+                      prefixIcon: Icon(Iconsax.calendar_1, size: 18),
+                    ),
+                    items: _availableYears
+                        .map((y) => DropdownMenuItem<int>(
+                              value: y,
+                              child: Text('$y'),
+                            ))
+                        .toList(),
+                    onChanged: (y) {
+                      if (y == null) return;
+                      final months = _availableMonthsForYear(y);
+                      final nextMonth =
+                          months.contains(_selMonth) ? _selMonth : months.last;
+                      setState(() {
+                        _selYear = y;
+                        _selMonth = nextMonth;
+                        _clearCalculationOverrides();
+                      });
+                      _autoSelectMatchingFiscalYear(force: true);
+                      _loadNetSalary();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    key: const Key('payroll_month_dropdown'),
+                    // ignore: deprecated_member_use
+                    value: _selMonth,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Payroll Month',
+                      prefixIcon: Icon(Iconsax.calendar, size: 18),
+                    ),
+                    items: _availableMonthsForYear(_selYear)
+                        .map((m) => DropdownMenuItem<int>(
+                              value: m,
+                              child: Text(
+                                _monthName(m),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (m) {
+                      if (m == null) return;
+                      setState(() {
+                        _selMonth = m;
+                        _clearCalculationOverrides();
+                      });
+                      _autoSelectMatchingFiscalYear(force: true);
+                      _loadNetSalary();
+                    },
+                  ),
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
+            Text(
+              'Payroll Period: ${_monthName(_selMonth)} $_selYear • Recorded Date: $_date',
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            if (_previewError != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.error.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: AppColors.error.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Iconsax.warning_2,
+                        size: 16, color: AppColors.error),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _previewError!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_alreadyIssued) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('already_issued_banner'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.error.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: AppColors.error.withValues(alpha: 0.35)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Iconsax.danger,
+                        size: 16, color: AppColors.error),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Salary has already been issued for this employee for ${_monthName(_selMonth)} $_selYear.',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (!_isMonthCompleted) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('incomplete_month_warning'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                      color: AppColors.warning.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Iconsax.warning_2,
+                        size: 16, color: AppColors.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${_monthName(_selMonth)} $_selYear has not ended yet. Remaining days without check-ins will be treated as unpaid absences.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: context.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             if (_netSalaryInfo != null)
               Container(
@@ -2358,10 +2669,13 @@ class _CreateSalarySheetState extends State<_CreateSalarySheet> {
             ),
             const SizedBox(height: 20),
             ElevatedButton(
-              onPressed:
-                  (_saving || _selSalaryId == null || _selFiscalYear == null)
-                      ? null
-                      : _save,
+              onPressed: (_saving ||
+                      _selSalaryId == null ||
+                      _selFiscalYear == null ||
+                      _alreadyIssued ||
+                      _previewError != null)
+                  ? null
+                  : _save,
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 padding: const EdgeInsets.symmetric(vertical: 14),

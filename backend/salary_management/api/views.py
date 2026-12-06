@@ -33,6 +33,63 @@ from .serializers import (
 )
 
 
+NEPALI_MONTH_NAMES = [
+    '', 'Baishakh', 'Jestha', 'Ashadh', 'Shrawan',
+    'Bhadra', 'Ashwin', 'Kartik', 'Mangsir',
+    'Poush', 'Magh', 'Falgun', 'Chaitra',
+]
+NEPALI_MONTH_SHORT = [
+    '', 'Bai', 'Jes', 'Ash', 'Shr',
+    'Bha', 'Asw', 'Kar', 'Man',
+    'Pou', 'Mag', 'Fal', 'Cha',
+]
+
+
+def _get_today_nepali_date():
+    return nepali_datetime.date.today()
+
+
+def _parse_nepali_date_str(date_str):
+    """Parse a B.S. YYYY-MM-DD string directly into nepali_datetime.date."""
+    parts = str(date_str).strip().split('-')
+    if len(parts) != 3:
+        raise ValueError('Invalid B.S. date format. Expected YYYY-MM-DD.')
+    try:
+        y, m, d = map(int, parts)
+    except ValueError as exc:
+        raise ValueError('Invalid B.S. date format. Expected YYYY-MM-DD.') from exc
+    if m < 1 or m > 12:
+        raise ValueError('Invalid Nepali month. Expected 1 to 12.')
+    max_day = total_days_in_month(y, m)
+    if d < 1 or d > max_day:
+        raise ValueError(f'Invalid day {d} for {NEPALI_MONTH_NAMES[m]} {y}.')
+    return nepali_datetime.date(y, m, d)
+
+
+def _is_future_nepali_month(year: int, month: int, today=None) -> bool:
+    today = today or _get_today_nepali_date()
+    return (year, month) > (today.year, today.month)
+
+
+def _is_nepali_month_completed(year: int, month: int, today=None) -> bool:
+    today = today or _get_today_nepali_date()
+    if (year, month) < (today.year, today.month):
+        return True
+    if (year, month) == (today.year, today.month):
+        return today.day >= total_days_in_month(year, month)
+    return False
+
+
+def _has_existing_monthly_transaction(salary, year: int, month: int) -> bool:
+    month_start = nepali_datetime.date(year, month, 1)
+    month_end = nepali_datetime.date(year, month, total_days_in_month(year, month))
+    return SalaryTransaction.objects.filter(
+        salary=salary,
+        date__gte=month_start,
+        date__lte=month_end,
+    ).exists()
+
+
 def _get_active_finance_access(user):
     if not user or not user.is_authenticated:
         return None
@@ -167,21 +224,31 @@ class NetSalaryAPIView(generics.RetrieveAPIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, salary_id):
-        nepali_date = nepali_datetime.date.today()
+        today = _get_today_nepali_date()
+        nepali_date = today
         selected_date = request.GET.get('date', None)
         req_year = request.GET.get('year', None)
         req_month = request.GET.get('month', None)
 
         if req_year and req_month:
             try:
-                nepali_date = nepali_datetime.date(
-                    year=int(req_year), month=int(req_month), day=1)
-            except Exception:
-                pass
+                y, m = int(req_year), int(req_month)
+                nepali_date = nepali_datetime.date(year=y, month=m, day=1)
+            except (ValueError, TypeError):
+                return Response({'error': 'Invalid Nepali year or month.'}, status=status.HTTP_400_BAD_REQUEST)
         elif selected_date:
-            date = datetime.datetime.strptime(selected_date, "%Y-%m-%d").date()
-            nepali_date = nepali_datetime.date(
-                year=date.year, month=date.month, day=1)
+            try:
+                parsed = _parse_nepali_date_str(selected_date)
+                nepali_date = nepali_datetime.date(
+                    year=parsed.year, month=parsed.month, day=1)
+            except ValueError as exc:
+                return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if _is_future_nepali_month(nepali_date.year, nepali_date.month, today=today):
+            return Response(
+                {'error': 'Cannot calculate or issue salary for a future month.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             salary = Salary.objects.get(id=salary_id)
         except Salary.DoesNotExist:
@@ -291,6 +358,8 @@ class NetSalaryAPIView(generics.RetrieveAPIView):
             "tds": tds_amount,
             "ssf": ssf,
             "epf": epf,
+            "is_month_completed": _is_nepali_month_completed(year, month, today=today),
+            "already_issued": _has_existing_monthly_transaction(salary, year, month),
         }
         serializer = NetSalarySerializer(data)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -446,12 +515,28 @@ class OrganizationSalaryTransactionListAPIView(generics.ListCreateAPIView):
         if organization and fiscal_year.organization_id and fiscal_year.organization_id != organization.id:
             return Response({'error': 'Fiscal year does not belong to your organization.'}, status=status.HTTP_403_FORBIDDEN)
         
-        # Parse nepali date
+        # Parse nepali date and validate payroll month rules
+        today = _get_today_nepali_date()
         if date_str:
-            y, m, d = map(int, date_str.split('-'))
-            date_obj = nepali_datetime.date(y, m, d)
+            try:
+                date_obj = _parse_nepali_date_str(date_str)
+            except ValueError as exc:
+                return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         else:
-            date_obj = nepali_datetime.date.today()
+            date_obj = today
+
+        if _is_future_nepali_month(date_obj.year, date_obj.month, today=today):
+            return Response(
+                {'error': 'Cannot issue salary for a future month.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        month_name = NEPALI_MONTH_NAMES[date_obj.month] if 1 <= date_obj.month <= 12 else str(date_obj.month)
+        if _has_existing_monthly_transaction(salary, date_obj.year, date_obj.month):
+            return Response(
+                {'error': f'Salary has already been issued for this employee for {month_name} {date_obj.year}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
             
         manual_net = request.data.get('net_salary')
         if manual_net is not None:
@@ -524,12 +609,7 @@ class OrganizationSalaryTransactionListAPIView(generics.ListCreateAPIView):
                 official_email = getattr(employee, 'official_email', None) or employee.user.email
                 personal_email = getattr(employee, 'personal_email', None) or official_email
 
-                nepali_months = [
-                    '', 'Baishakh', 'Jestha', 'Ashadh', 'Shrawan',
-                    'Bhadra', 'Ashwin', 'Kartik', 'Mangsir',
-                    'Poush', 'Magh', 'Falgun', 'Chaitra'
-                ]
-                month_name = nepali_months[date_obj.month] if date_obj.month <= 12 else str(date_obj.month)
+                month_name = NEPALI_MONTH_NAMES[date_obj.month] if 1 <= date_obj.month <= 12 else str(date_obj.month)
 
                 tax_rate = salary.tax_rate or 0
                 gross = st.gross_salary
@@ -972,17 +1052,6 @@ class FinanceUserDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
 # ──────────────────────────────────────────────────────────────
 # Monthly & Yearly Financial Analytics Summary
 # ──────────────────────────────────────────────────────────────
-
-NEPALI_MONTH_NAMES = [
-    '', 'Baishakh', 'Jestha', 'Ashadh', 'Shrawan',
-    'Bhadra', 'Ashwin', 'Kartik', 'Mangsir',
-    'Poush', 'Magh', 'Falgun', 'Chaitra',
-]
-NEPALI_MONTH_SHORT = [
-    '', 'Bai', 'Jes', 'Ash', 'Shr',
-    'Bha', 'Asw', 'Kar', 'Man',
-    'Pou', 'Mag', 'Fal', 'Cha',
-]
 
 
 def _extract_tx_metrics(tx):

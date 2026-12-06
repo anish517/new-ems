@@ -790,3 +790,181 @@ class FinanceRoleAndAnalyticsTests(TestCase):
         self.assertEqual(res.data['organization_id'], self.org.id)
 
 
+class PayrollMonthValidationTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from fiscal_year.models import FiscalYear
+        import nepali_datetime
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="Payroll Guard Org")
+        self.admin = Account.objects.create(
+            email="payroll-admin@test.com", first_name="Pay", last_name="Admin", is_superuser=True,
+        )
+        self.org.admin_users.add(self.admin)
+
+        self.dept = Department.objects.create(organization=self.org, department_name="Tech")
+        self.post = Post.objects.create(department=self.dept, title="Engineer")
+        self.emp_user = Account.objects.create(
+            email="emp-pay@test.com", first_name="Anish", last_name="Tiwari",
+        )
+        self.emp = Employee.objects.create(
+            user=self.emp_user,
+            post=self.post,
+            marital_status="single",
+            date_of_joining=nepali_datetime.date(2082, 1, 1),
+        )
+        Salary.objects.filter(employee=self.emp).update(
+            organization=self.org,
+            basic_salary=30000,
+            remote_salary=30000,
+            ssf=0,
+            tds=0,
+            epf=0,
+        )
+        self.salary = Salary.objects.get(employee=self.emp)
+        self.fy = FiscalYear.objects.create(organization=self.org, title="2083/84")
+        self.client.force_authenticate(user=self.admin)
+
+    def test_future_month_blocked_for_net_salary_and_transaction_create(self):
+        """If today is Kartik (month 7), Mangsir (month 8) must be rejected."""
+        import nepali_datetime
+        from rest_framework import status
+
+        kartik_today = nepali_datetime.date(2083, 7, 15)
+        with patch('salary_management.api.views._get_today_nepali_date', return_value=kartik_today):
+            # Preview for Mangsir (future) -> 400
+            preview_res = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?date=2083-08-01'
+            )
+            self.assertEqual(preview_res.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('future month', preview_res.data['error'].lower())
+
+            # Preview via year/month params for Mangsir (future) -> 400
+            preview_ym = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?year=2083&month=8'
+            )
+            self.assertEqual(preview_ym.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Issuing Mangsir during Kartik -> 400
+            create_res = self.client.post(
+                '/api/salary-management/transactions/organization/',
+                {
+                    'salary': self.salary.id,
+                    'fiscal_year': self.fy.id,
+                    'date': '2083-08-01',
+                    'email_preference': 'none',
+                },
+                format='json',
+            )
+            self.assertEqual(create_res.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('future month', create_res.data['error'].lower())
+
+    def test_incomplete_month_flag_and_past_month_issuance_in_poush(self):
+        """
+        Mid-month Mangsir sets is_month_completed=False; Mangsir month-end
+        and issuing Mangsir during Poush set is_month_completed=True and succeed.
+        Also verifies 31/32-day B.S. dates like Jestha 31 (2083-02-31) parse safely.
+        """
+        import nepali_datetime
+        from rest_framework import status
+
+        # Mid-month Mangsir (2083-08-15; Mangsir 2083 has 29 days)
+        with patch('salary_management.api.views._get_today_nepali_date', return_value=nepali_datetime.date(2083, 8, 15)):
+            mid_res = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?date=2083-08-15'
+            )
+            self.assertEqual(mid_res.status_code, status.HTTP_200_OK)
+            self.assertFalse(mid_res.data['is_month_completed'])
+            self.assertFalse(mid_res.data['already_issued'])
+
+            # Jestha 31 (month 2 has 31 days in B.S. 2083; Gregorian Feb only has 28)
+            jestha_res = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?date=2083-02-31'
+            )
+            self.assertEqual(jestha_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(jestha_res.data['is_month_completed'])
+
+        # Mangsir month-end (2083-08-29)
+        with patch('salary_management.api.views._get_today_nepali_date', return_value=nepali_datetime.date(2083, 8, 29)):
+            end_res = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?date=2083-08-29'
+            )
+            self.assertEqual(end_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(end_res.data['is_month_completed'])
+
+        # Poush 3 (2083-09-03) issuing Mangsir (2083-08-29) -> 201 Created
+        with patch('salary_management.api.views._get_today_nepali_date', return_value=nepali_datetime.date(2083, 9, 3)):
+            issue_res = self.client.post(
+                '/api/salary-management/transactions/organization/',
+                {
+                    'salary': self.salary.id,
+                    'fiscal_year': self.fy.id,
+                    'date': '2083-08-29',
+                    'holidays': 29,
+                    'email_preference': 'none',
+                },
+                format='json',
+            )
+            self.assertEqual(issue_res.status_code, status.HTTP_201_CREATED)
+
+    def test_duplicate_month_payout_blocked_and_soft_delete_allows_reissue(self):
+        """Issuing twice for the same employee & month returns 400; soft-deleting allows re-issuing."""
+        import nepali_datetime
+        from rest_framework import status
+        from salary_management.models import SalaryTransaction
+
+        poush_today = nepali_datetime.date(2083, 9, 2)
+        with patch('salary_management.api.views._get_today_nepali_date', return_value=poush_today):
+            first = self.client.post(
+                '/api/salary-management/transactions/organization/',
+                {
+                    'salary': self.salary.id,
+                    'fiscal_year': self.fy.id,
+                    'date': '2083-08-29',
+                    'holidays': 29,
+                    'email_preference': 'none',
+                },
+                format='json',
+            )
+            self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+
+            # Preview now flags already_issued=True
+            preview = self.client.get(
+                f'/api/salary-management/net-salary/{self.salary.id}/?date=2083-08-10'
+            )
+            self.assertEqual(preview.status_code, status.HTTP_200_OK)
+            self.assertTrue(preview.data['already_issued'])
+
+            # Second payout in same month (even with a different day in Mangsir) -> 400
+            duplicate = self.client.post(
+                '/api/salary-management/transactions/organization/',
+                {
+                    'salary': self.salary.id,
+                    'fiscal_year': self.fy.id,
+                    'date': '2083-08-15',
+                    'holidays': 29,
+                    'email_preference': 'none',
+                },
+                format='json',
+            )
+            self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertIn('already been issued', duplicate.data['error'].lower())
+
+            # Soft-delete the first payout -> re-issuing for Mangsir succeeds
+            SalaryTransaction.objects.get(id=first.data['id']).delete()
+            reissue = self.client.post(
+                '/api/salary-management/transactions/organization/',
+                {
+                    'salary': self.salary.id,
+                    'fiscal_year': self.fy.id,
+                    'date': '2083-08-29',
+                    'holidays': 29,
+                    'email_preference': 'none',
+                },
+                format='json',
+            )
+            self.assertEqual(reissue.status_code, status.HTTP_201_CREATED)
+
+
+
