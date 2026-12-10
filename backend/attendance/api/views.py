@@ -366,6 +366,46 @@ class CheckOut(APIView):
         })
 
 
+def _compute_session_seconds(checkins_sorted, att_date, today_bs, now_time):
+    """
+    Computes exact closed-session seconds, open-session status, and cumulative
+    live elapsed seconds for today's active session without affecting stored
+    closed-session totals used for payroll/reports.
+    """
+    import datetime as _py_dt
+
+    base_day = _py_dt.date(2000, 1, 1)
+    completed_seconds = 0
+    open_checkin = None
+    for ci in checkins_sorted:
+        if ci.check_in and ci.check_out:
+            cin = _py_dt.datetime.combine(base_day, ci.check_in)
+            cout = _py_dt.datetime.combine(base_day, ci.check_out)
+            if cout < cin:
+                cout += _py_dt.timedelta(days=1)
+            completed_seconds += int((cout - cin).total_seconds())
+        elif ci.check_in and not ci.check_out:
+            open_checkin = ci
+
+    has_open_session = open_checkin is not None
+    is_active_today = bool(has_open_session and att_date == today_bs)
+    live_elapsed_seconds = completed_seconds
+    if is_active_today and open_checkin and open_checkin.check_in:
+        cin = _py_dt.datetime.combine(base_day, open_checkin.check_in)
+        now_dt = _py_dt.datetime.combine(base_day, now_time)
+        elapsed_active = int((now_dt - cin).total_seconds())
+        if elapsed_active > 0:
+            live_elapsed_seconds += elapsed_active
+
+    return {
+        'completed_seconds': completed_seconds,
+        'has_open_session': has_open_session,
+        'is_active_today': is_active_today,
+        'live_elapsed_seconds': live_elapsed_seconds,
+        'open_checkin': open_checkin,
+    }
+
+
 class TodayAttendanceStatusAPIView(APIView):
     """Returns today's check-in status for the current employee."""
     permission_classes = [IsAuthenticated]
@@ -377,34 +417,36 @@ class TodayAttendanceStatusAPIView(APIView):
             'first_check_in_time': None,
             'has_checked_out_today': False,
             'sessions_count': 0,
+            'completed_seconds_today': 0,
+            'elapsed_seconds_today': 0,
         }
         try:
             employee = request.user.employee
         except Exception:
             return Response(empty_payload)
 
-        today = nepali_datetime.date.today()
-        attendance = Attendance.objects.filter(employee=employee, date=today).first()
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+        attendance = Attendance.objects.filter(
+            employee=employee, date=today
+        ).prefetch_related('check_ins_outs').first()
         if not attendance:
             return Response(empty_payload)
 
-        open_checkin = attendance.check_ins_outs.filter(
-            check_out__isnull=True
-        ).order_by('-id').first()
-        first_checkin = attendance.check_ins_outs.filter(
-            check_in__isnull=False
-        ).order_by('id').first()
-        has_checked_out_today = attendance.check_ins_outs.filter(
-            check_out__isnull=False
-        ).exists()
-        sessions_count = attendance.check_ins_outs.count()
+        checkins_sorted = sorted(attendance.check_ins_outs.all(), key=lambda x: x.id)
+        timing = _compute_session_seconds(checkins_sorted, attendance.date, today, now_np.time())
+        open_checkin = timing['open_checkin']
+        first_checkin = next((c for c in checkins_sorted if c.check_in), None)
+        has_checked_out_today = any(c.check_out is not None for c in checkins_sorted)
 
         return Response({
             'is_checked_in': open_checkin is not None,
             'check_in_time': str(open_checkin.check_in) if open_checkin and open_checkin.check_in else None,
             'first_check_in_time': str(first_checkin.check_in) if first_checkin and first_checkin.check_in else None,
             'has_checked_out_today': has_checked_out_today,
-            'sessions_count': sessions_count,
+            'sessions_count': len(checkins_sorted),
+            'completed_seconds_today': timing['completed_seconds'],
+            'elapsed_seconds_today': timing['live_elapsed_seconds'],
         })
 
 
@@ -459,7 +501,6 @@ class AttendanceListAPIView(APIView):
                     y = int(ny)
                     m = int(nm)
                     from calendar_app.utilities import total_days_in_month
-                    import nepali_datetime
                     days = total_days_in_month(y, m)
                     start_date = nepali_datetime.date(y, m, 1)
                     end_date = nepali_datetime.date(y, m, days)
@@ -471,6 +512,10 @@ class AttendanceListAPIView(APIView):
         paginator = PageNumberPagination()
         paginator.page_size = 50
         paginated_qs = paginator.paginate_queryset(qs, request)
+
+        now_np = nepali_datetime.datetime.now()
+        today_bs = now_np.date()
+        now_time = now_np.time()
 
         result = []
         for att in paginated_qs:
@@ -485,7 +530,8 @@ class AttendanceListAPIView(APIView):
                     last_co = ci
                     break
             
-            _, total_secs = att.total_working_hours
+            timing = _compute_session_seconds(checkins_sorted, att.date, today_bs, now_time)
+            total_secs = timing['completed_seconds']
             history = []
             for ci_out in checkins_sorted:
                 history.append({
@@ -502,6 +548,10 @@ class AttendanceListAPIView(APIView):
                 'check_in_time': str(first_ci.check_in) if first_ci and first_ci.check_in else None,
                 'check_out_time': str(last_co.check_out) if last_co and last_co.check_out else None,
                 'total_hours': round(total_secs / 3600, 2),
+                'completed_seconds': total_secs,
+                'has_open_session': timing['has_open_session'],
+                'is_active_today': timing['is_active_today'],
+                'live_elapsed_seconds': timing['live_elapsed_seconds'],
                 'check_in_lat': str(att.check_in_lat) if att.check_in_lat else None,
                 'check_in_lng': str(att.check_in_lng) if att.check_in_lng else None,
                 'check_out_lat': str(att.check_out_lat) if att.check_out_lat else None,

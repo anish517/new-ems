@@ -8,6 +8,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/services/api_service.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/date_provider.dart';
+import '../widgets/live_attendance_timer.dart';
 
 // ─── Date helper ─────────────────────────────────────────────────────────────
 String _formatDate(String? raw, {String? fallback}) {
@@ -51,6 +52,7 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
   bool _loading = true;
   int _daysPresent = 0;
   double _totalHours = 0;
+  DateTime _logsFetchedAt = DateTime.now();
 
   @override
   void initState() {
@@ -75,6 +77,7 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
         _logs = all;
         _daysPresent = days;
         _totalHours = hours;
+        _logsFetchedAt = DateTime.now();
         _loading = false;
       });
     } catch (_) {
@@ -483,7 +486,10 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                       ),
                     )
                   else
-                    ..._logs.map((log) => _AttendanceLogTile(log: log, onTap: () => _showLogDetails(log))),
+                    ..._logs.map((log) => _AttendanceLogTile(
+                        log: log,
+                        fetchedAt: _logsFetchedAt,
+                        onTap: () => _showLogDetails(log))),
                 ],
               ),
             ),
@@ -516,14 +522,24 @@ class _SummaryChip extends StatelessWidget {
 
 class _AttendanceLogTile extends StatelessWidget {
   final Map log;
+  final DateTime fetchedAt;
   final VoidCallback? onTap;
-  const _AttendanceLogTile({required this.log, this.onTap});
+  const _AttendanceLogTile({
+    required this.log,
+    required this.fetchedAt,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final checkedIn = log['check_in_time'] != null;
     final checkedOut = log['check_out_time'] != null;
     final isRemote = log['is_remote'] == true;
+    final isActiveToday = log['is_active_today'] == true;
+    final hasOpenSession =
+        log['has_open_session'] == true || (checkedIn && !checkedOut);
+    final int liveElapsedSeconds =
+        ((log['live_elapsed_seconds'] ?? 0) as num).toInt();
     final double hours = ((log['total_hours'] ?? 0) as num).toDouble();
 
     String formatTime(String? t) {
@@ -590,7 +606,23 @@ class _AttendanceLogTile extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text('${hours.toStringAsFixed(1)}h', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (isActiveToday)
+                      LiveAttendanceTimer(
+                        initialSeconds: liveElapsedSeconds,
+                        anchorTime: fetchedAt,
+                      )
+                    else if (hasOpenSession) ...[
+                      if (hours > 0) ...[
+                        Text('${hours.toStringAsFixed(1)}h',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w900, fontSize: 16)),
+                        const SizedBox(height: 3),
+                      ],
+                      const MissedCheckoutBadge(),
+                    ] else
+                      Text('${hours.toStringAsFixed(1)}h',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w900, fontSize: 16)),
                     if (isRemote)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

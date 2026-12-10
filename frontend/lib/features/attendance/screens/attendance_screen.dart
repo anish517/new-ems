@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/providers/date_provider.dart';
 import '../../../core/providers/settings_provider.dart';
 import 'employee_attendance_logs_screen.dart';
+import '../widgets/live_attendance_timer.dart';
 import '../../../shared/widgets/responsive_grid_list.dart';
 import '../../../shared/widgets/nepali_date_picker.dart';
 
@@ -61,6 +62,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _hasCheckedOutToday = false;
   bool _isLoading = false;
   String? _checkInTime;
+  int _completedSecondsToday = 0;
+  int _elapsedSecondsToday = 0;
+  DateTime _statusFetchedAt = DateTime.now();
+  DateTime _historyFetchedAt = DateTime.now();
   String? _lastAction;
   Map<String, dynamic>? _stats;
   List _dailyHistory = [];
@@ -253,9 +258,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       setState(() {
         _isCheckedIn = true;
         _checkInTime = res.data['check_in_time']?.toString();
+        _elapsedSecondsToday = _completedSecondsToday;
+        _statusFetchedAt = DateTime.now();
         _lastAction = 'Auto checked in at $_checkInTime';
       });
       _showSnack('✅ Auto checked-in — welcome!', AppColors.success);
+      await _loadTodayStatus();
       await _loadStats();
       await _loadDailyHistory();
     } catch (e) {
@@ -324,6 +332,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _isCheckedIn = res.data['is_checked_in'] == true;
           _checkInTime = res.data['check_in_time']?.toString();
           _hasCheckedOutToday = res.data['has_checked_out_today'] == true;
+          _completedSecondsToday =
+              ((res.data['completed_seconds_today'] ?? 0) as num).toInt();
+          _elapsedSecondsToday =
+              ((res.data['elapsed_seconds_today'] ?? _completedSecondsToday)
+                      as num)
+                  .toInt();
+          _statusFetchedAt = DateTime.now();
         });
       }
     } catch (_) {}
@@ -351,7 +366,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           res.data is List ? res.data as List : (res.data['results'] ?? []);
       final myLogs =
           all.where((a) => a['employee_id'] == user?.employeeId).toList();
-      setState(() => _dailyHistory = myLogs);
+      setState(() {
+        _dailyHistory = myLogs;
+        _historyFetchedAt = DateTime.now();
+      });
     } catch (_) {}
   }
 
@@ -1474,6 +1492,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       setState(() {
         _isCheckedIn = true;
         _checkInTime = res.data['check_in_time']?.toString();
+        _elapsedSecondsToday = _completedSecondsToday;
+        _statusFetchedAt = DateTime.now();
         _lastAction = 'Checked in at $_checkInTime';
       });
       _showSnack('✅ Checked in successfully!', AppColors.success);
@@ -2135,6 +2155,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                   style: const TextStyle(color: Colors.white70, fontSize: 13),
                   textAlign: TextAlign.center,
                 ),
+                if (_isCheckedIn)
+                  LiveAttendanceTimer(
+                    initialSeconds: _elapsedSecondsToday,
+                    anchorTime: _statusFetchedAt,
+                    heroStyle: true,
+                  ),
                 const SizedBox(height: 22),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
@@ -2499,7 +2525,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
             )
           else
             ..._dailyHistory.map((log) => _AttendanceLogTile(
-                log: log, onTap: () => _showLogDetails(log))),
+                log: log,
+                fetchedAt: _historyFetchedAt,
+                onTap: () => _showLogDetails(log))),
 
           // My Correction Requests
           if (_myCorrectionRequests.isNotEmpty) ...[
@@ -3881,14 +3909,24 @@ class _EmployeeAttendanceCard extends StatelessWidget {
 // ─── Attendance Log Tile ──────────────────────────────────────────────────────
 class _AttendanceLogTile extends StatelessWidget {
   final Map log;
+  final DateTime fetchedAt;
   final VoidCallback? onTap;
-  const _AttendanceLogTile({required this.log, this.onTap});
+  const _AttendanceLogTile({
+    required this.log,
+    required this.fetchedAt,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final checkedIn = log['check_in_time'] != null;
     final checkedOut = log['check_out_time'] != null;
     final isRemote = log['is_remote'] == true;
+    final isActiveToday = log['is_active_today'] == true;
+    final hasOpenSession = log['has_open_session'] == true ||
+        (checkedIn && !checkedOut);
+    final int liveElapsedSeconds =
+        ((log['live_elapsed_seconds'] ?? 0) as num).toInt();
     final double hours = ((log['total_hours'] ?? 0) as num).toDouble();
 
     String formatTime(String? t) {
@@ -3978,9 +4016,23 @@ class _AttendanceLogTile extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text('${hours.toStringAsFixed(1)}h',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (isActiveToday)
+                      LiveAttendanceTimer(
+                        initialSeconds: liveElapsedSeconds,
+                        anchorTime: fetchedAt,
+                      )
+                    else if (hasOpenSession) ...[
+                      if (hours > 0) ...[
+                        Text('${hours.toStringAsFixed(1)}h',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w900, fontSize: 16)),
+                        const SizedBox(height: 3),
+                      ],
+                      const MissedCheckoutBadge(),
+                    ] else
+                      Text('${hours.toStringAsFixed(1)}h',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w900, fontSize: 16)),
                     if (isRemote)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

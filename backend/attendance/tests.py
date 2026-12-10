@@ -709,5 +709,80 @@ class MultiSessionTodayStatusTests(TestCase):
             ],
         )
 
+    def test_live_elapsed_seconds_multi_session_today_and_past_day_missed_checkout(self):
+        import datetime as py_dt
+        from unittest.mock import patch
+        import nepali_datetime
+        from attendance.models import CheckInOut
+
+        self.client.force_authenticate(user=self.emp_user)
+
+        fixed_today = nepali_date(2083, 8, 24)
+        fixed_yesterday = nepali_date(2083, 8, 23)
+        fixed_now = nepali_datetime.datetime(2083, 8, 24, 14, 30, 0)  # 2:30:00 PM
+
+        # Today: morning closed session 09:00-12:00 (3h = 10800s) + open afternoon session from 13:30 (1h = 3600s)
+        today_att = Attendance.objects.create(
+            organization=self.org,
+            employee=self.emp,
+            date=fixed_today,
+            is_remote=False,
+        )
+        CheckInOut.objects.create(
+            attendance=today_att,
+            check_in=py_dt.time(9, 0, 0),
+            check_out=py_dt.time(12, 0, 0),
+        )
+        CheckInOut.objects.create(
+            attendance=today_att,
+            check_in=py_dt.time(13, 30, 0),
+            check_out=None,
+        )
+
+        # Yesterday: forgot to check out (open session from 09:30, 0 closed hours)
+        past_att = Attendance.objects.create(
+            organization=self.org,
+            employee=self.emp,
+            date=fixed_yesterday,
+            is_remote=False,
+        )
+        CheckInOut.objects.create(
+            attendance=past_att,
+            check_in=py_dt.time(9, 30, 0),
+            check_out=None,
+        )
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = fixed_now
+
+            # 1. today-status/ returns cumulative elapsed = 3h + 1h = 14400s, completed = 10800s
+            status_res = self.client.get('/api/attendance/today-status/')
+            self.assertEqual(status_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(status_res.data['is_checked_in'])
+            self.assertEqual(status_res.data['check_in_time'], '13:30:00')
+            self.assertEqual(status_res.data['completed_seconds_today'], 10800)
+            self.assertEqual(status_res.data['elapsed_seconds_today'], 14400)
+
+            # 2. attendance/list/ flags today as active with live elapsed = 14400s (total_hours stays 3.0h closed)
+            #    and flags yesterday as has_open_session=True, is_active_today=False (never ticks live)
+            list_res = self.client.get(f'/api/attendance/list/?employee={self.emp.id}')
+            self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+            records = list_res.data['results'] if isinstance(list_res.data, dict) else list_res.data
+            by_date = {r['date']: r for r in records}
+
+            today_row = by_date['2083-08-24']
+            self.assertTrue(today_row['is_active_today'])
+            self.assertTrue(today_row['has_open_session'])
+            self.assertEqual(today_row['total_hours'], 3.0)
+            self.assertEqual(today_row['completed_seconds'], 10800)
+            self.assertEqual(today_row['live_elapsed_seconds'], 14400)
+
+            past_row = by_date['2083-08-23']
+            self.assertFalse(past_row['is_active_today'])
+            self.assertTrue(past_row['has_open_session'])
+            self.assertEqual(past_row['total_hours'], 0.0)
+            self.assertEqual(past_row['completed_seconds'], 0)
+            self.assertEqual(past_row['live_elapsed_seconds'], 0)
+
 
 
