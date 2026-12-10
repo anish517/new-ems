@@ -261,6 +261,7 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "check_in_time",
             "check_out_time",
             "overtime_grace_minutes",
+            "max_daily_break_minutes",
             "enable_daily_performance",
             "max_free_corrections_per_month",
             "correction_penalty_points",
@@ -280,6 +281,11 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
     def validate_overtime_grace_minutes(self, value):
         if value is not None and value < 0:
             raise serializers.ValidationError("Overtime grace minutes cannot be negative.")
+        return value
+
+    def validate_max_daily_break_minutes(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Daily break threshold cannot be negative.")
         return value
 
     def validate(self, attrs):

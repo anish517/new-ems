@@ -11,6 +11,7 @@ class OrgSettings {
   final String? checkInTime; // HH:MM:SS
   final String? checkOutTime; // HH:MM:SS
   final int overtimeGraceMinutes;
+  final int maxDailyBreakMinutes;
   final double? officeLatitude;
   final double? officeLongitude;
   final int allowedAttendanceRadius;
@@ -27,6 +28,7 @@ class OrgSettings {
     this.checkInTime = '09:30:00',
     this.checkOutTime = '17:00:00',
     this.overtimeGraceMinutes = 10,
+    this.maxDailyBreakMinutes = 60,
     this.officeLatitude,
     this.officeLongitude,
     this.allowedAttendanceRadius = 100,
@@ -46,6 +48,8 @@ class OrgSettings {
       checkOutTime: json['check_out_time']?.toString(),
       overtimeGraceMinutes:
           (json['overtime_grace_minutes'] as num?)?.toInt() ?? 10,
+      maxDailyBreakMinutes:
+          (json['max_daily_break_minutes'] as num?)?.toInt() ?? 60,
       officeLatitude: json['office_latitude'] != null
           ? double.tryParse(json['office_latitude'].toString())
           : null,

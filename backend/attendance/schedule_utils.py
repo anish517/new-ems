@@ -142,6 +142,16 @@ def _sync_auto_checkout_scope(
         )
         if updated == 1:
             closed_count += 1
+            # Auto-close any open break/activity for this employee on that day
+            try:
+                close_open_activities_for_employee(
+                    cio.attendance.employee,
+                    cio.attendance.date,
+                    scheduled_checkout,
+                    auto_closed=True,
+                )
+            except Exception:
+                pass
             if send_notifications:
                 try:
                     emp = cio.attendance.employee
@@ -201,3 +211,102 @@ def sync_auto_checkout_for_org(
         now_np=now_np,
         send_notifications=send_notifications,
     )
+
+
+def close_open_activities_for_employee(
+    employee, att_date, close_time, auto_closed: bool = True
+) -> int:
+    """
+    Closes any active (end_time is None) WorkActivityLog for `employee` on `att_date`
+    using `close_time` so breaks/activities never remain open past check-out.
+    """
+    if employee is None or att_date is None or close_time is None:
+        return 0
+    from attendance.models import WorkActivityLog
+
+    open_logs = list(
+        WorkActivityLog.objects.filter(
+            employee=employee, date=att_date, end_time__isnull=True
+        )
+    )
+    closed = 0
+    for act in open_logs:
+        act.close_at(close_time, auto_closed=auto_closed)
+        closed += 1
+    return closed
+
+
+def serialize_work_activity(act, is_today: bool = False, now_time=None) -> dict:
+    is_active = bool(act.end_time is None and is_today)
+    if act.end_time is not None:
+        elapsed_secs = act.compute_duration_seconds(now_time=act.end_time)
+        duration_mins = int(act.duration_minutes or (elapsed_secs // 60))
+    elif is_active and now_time is not None:
+        elapsed_secs = act.compute_duration_seconds(now_time=now_time)
+        duration_mins = int(elapsed_secs // 60)
+    else:
+        elapsed_secs = 0
+        duration_mins = int(act.duration_minutes or 0)
+
+    return {
+        "id": act.id,
+        "employee_id": act.employee_id,
+        "employee_name": (
+            act.employee.user.full_name
+            if getattr(act, "employee", None) and getattr(act.employee, "user", None)
+            else ""
+        ),
+        "date": str(act.date),
+        "category": act.category,
+        "category_label": act.category_label,
+        "is_break": bool(act.is_break),
+        "note": act.note or "",
+        "start_time": str(act.start_time) if act.start_time else None,
+        "end_time": str(act.end_time) if act.end_time else None,
+        "duration_minutes": duration_mins,
+        "elapsed_seconds": elapsed_secs,
+        "is_active": is_active,
+        "auto_closed": bool(act.auto_closed),
+    }
+
+
+def summarize_activities_for_day(
+    activities,
+    is_today: bool = False,
+    now_time=None,
+    max_daily_break_minutes: int = 60,
+) -> dict:
+    """
+    Aggregates a day's WorkActivityLog entries into break_minutes,
+    work_activity_minutes, active_activity, is_high_break, and serialized entries.
+    """
+    break_seconds = 0
+    work_activity_seconds = 0
+    active_activity = None
+    serialized = []
+
+    for act in activities:
+        item = serialize_work_activity(act, is_today=is_today, now_time=now_time)
+        serialized.append(item)
+        secs = item["elapsed_seconds"] if item["is_active"] else item["duration_minutes"] * 60
+        if item["is_break"]:
+            break_seconds += secs
+        else:
+            work_activity_seconds += secs
+        if item["is_active"]:
+            active_activity = item
+
+    break_minutes = int(break_seconds // 60)
+    work_activity_minutes = int(work_activity_seconds // 60)
+    threshold = int(max_daily_break_minutes if max_daily_break_minutes is not None else 60)
+    is_high_break = bool(threshold > 0 and break_minutes > threshold)
+
+    return {
+        "break_minutes": break_minutes,
+        "work_activity_minutes": work_activity_minutes,
+        "max_daily_break_minutes": threshold,
+        "is_high_break": is_high_break,
+        "active_activity": active_activity,
+        "activities": serialized,
+    }
+

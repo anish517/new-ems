@@ -1396,6 +1396,224 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
         self.assertEqual(cio.overtime_minutes, 30)
 
 
+class WorkActivityLogTests(TestCase):
+    """
+    Tests for independent Break & Work Activity tracking:
+    1. Guards (must be checked in, single active activity, note required for 'other', admin blocked)
+    2. Break vs Productive Work Activity (Meeting does NOT reduce net_hours; total_hours untouched; High Break alert; CSV)
+    3. Auto-close open break on manual CheckOut
+    4. Auto-close open break on Auto Check-Out + Admin live presence ('On Lunch')
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="Activity Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Delivery")
+        self.post = Post.objects.create(department=self.dept, title="Engineer")
+
+        self.admin_user = Account.objects.create(
+            email="act.admin@test.com", first_name="Act", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="act.emp@test.com", first_name="Act", last_name="Staff"
+        )
+        self.emp = Employee.objects.create(user=self.emp_user, post=self.post)
+
+        self.office_lat, self.office_lng = 27.7042, 85.3067
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=self.office_lat,
+            office_longitude=self.office_lng,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+            checkout_mode='manual',
+            enforce_check_in_window=False,
+            check_in_time=time(9, 0),
+            check_out_time=time(17, 0),
+            max_daily_break_minutes=60,
+        )
+
+    def test_activity_guards_not_checked_in_overlap_and_other_note(self):
+        """Starting requires active check-in, blocks overlap, requires note for 'other', and blocks admins."""
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+
+        # Admin cannot log break
+        self.client.force_authenticate(user=self.admin_user)
+        res_admin = self.client.post('/api/attendance/activities/start/', {'category': 'lunch'})
+        self.assertEqual(res_admin.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Employee not checked in -> 400
+        self.client.force_authenticate(user=self.emp_user)
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 10, 0, 0)
+            res_not_in = self.client.post('/api/attendance/activities/start/', {'category': 'lunch'})
+            self.assertEqual(res_not_in.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Check in first
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+            # 'other' without note -> 400
+            res_other_empty = self.client.post('/api/attendance/activities/start/', {'category': 'other', 'note': ''})
+            self.assertEqual(res_other_empty.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Start lunch -> 201
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 12, 0, 0)
+            res_start = self.client.post('/api/attendance/activities/start/', {'category': 'lunch'})
+            self.assertEqual(res_start.status_code, status.HTTP_201_CREATED)
+            self.assertTrue(res_start.data['activity']['is_break'])
+
+            # Overlap while lunch is active -> 409
+            res_dup = self.client.post('/api/attendance/activities/start/', {'category': 'tea'})
+            self.assertEqual(res_dup.status_code, status.HTTP_409_CONFLICT)
+
+            # End lunch at 12:30 -> 30m logged
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 12, 30, 0)
+            res_end = self.client.post('/api/attendance/activities/end/')
+            self.assertEqual(res_end.status_code, status.HTTP_200_OK)
+            self.assertEqual(res_end.data['activity']['duration_minutes'], 30)
+
+    def test_breaks_vs_productive_activity_net_hours_high_break_and_csv(self):
+        """Breaks deduct from net_hours and flag High Break (>60m), while Meeting stays productive and total_hours is untouched."""
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+        self.client.force_authenticate(user=self.emp_user)
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            # Check in 09:00
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 9, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+            # Lunch break: 12:00 - 12:45 (45m break)
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 12, 0, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'lunch'}).status_code, status.HTTP_201_CREATED)
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 12, 45, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/end/').status_code, status.HTTP_200_OK)
+
+            # Productive meeting: 14:00 - 14:30 (30m work activity — NOT a break)
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 14, 0, 0)
+            res_mtg = self.client.post('/api/attendance/activities/start/', {'category': 'meeting', 'note': 'Sprint sync'})
+            self.assertEqual(res_mtg.status_code, status.HTTP_201_CREATED)
+            self.assertFalse(res_mtg.data['activity']['is_break'])
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 14, 30, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/end/').status_code, status.HTTP_200_OK)
+
+            # Tea break: 15:30 - 15:55 (25m break -> total breaks = 70m > 60m -> High Break!)
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 15, 30, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'tea'}).status_code, status.HTTP_201_CREATED)
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 15, 55, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/end/').status_code, status.HTTP_200_OK)
+
+            # Check out 17:00 -> total_hours = 8.0 (unchanged!), break = 70m, net_hours = 6.83
+            mock_dt.now.return_value = real_ndt(2083, 8, 24, 17, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+            list_res = self.client.get(f'/api/attendance/list/?employee={self.emp.id}')
+            self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+            row = list_res.data['results'][0]
+            self.assertEqual(row['total_hours'], 8.0)
+            self.assertEqual(row['break_minutes'], 70)
+            self.assertEqual(row['work_activity_minutes'], 30)
+            self.assertAlmostEqual(row['net_hours'], 6.83, places=2)
+            self.assertTrue(row['is_high_break'])
+            self.assertEqual(len(row['activities']), 3)
+
+        # CSV includes Total Break Time & Net Active Hours
+        self.client.force_authenticate(user=self.admin_user)
+        csv_res = self.client.get('/api/attendance/generate-report/?year=2083&month=8')
+        self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
+        csv_text = csv_res.content.decode('utf-8')
+        self.assertIn('Total Break Time (Month)', csv_text)
+        self.assertIn('Net Active Hours (Month)', csv_text)
+        self.assertIn('1h 10m', csv_text)
+        self.assertIn('6h 50m', csv_text)
+
+    def test_auto_close_activity_on_manual_and_auto_checkout_and_admin_live_status(self):
+        """Open break auto-closes on manual CheckOut and Auto Check-Out; Admin sees live status while active."""
+        import nepali_datetime
+        from unittest.mock import patch
+        from attendance.models import WorkActivityLog
+
+        real_ndt = nepali_datetime.datetime
+        self.client.force_authenticate(user=self.emp_user)
+
+        # 1. Manual CheckOut auto-closes open personal break
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 8, 22, 9, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 22, 16, 30, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'personal'}).status_code, status.HTTP_201_CREATED)
+
+            # Admin live presence sees active personal break
+            self.client.force_authenticate(user=self.admin_user)
+            pres_res = self.client.get('/api/attendance/today-attendance-status/')
+            self.assertEqual(pres_res.status_code, status.HTTP_200_OK)
+            emp_pres = next(r for r in pres_res.data if r['employee_id'] == self.emp.id)
+            self.assertIsNotNone(emp_pres['active_activity'])
+            self.assertEqual(emp_pres['active_activity']['category'], 'personal')
+
+            # Employee checks out manually at 17:00 without ending break -> auto-closes at 17:00
+            self.client.force_authenticate(user=self.emp_user)
+            mock_dt.now.return_value = real_ndt(2083, 8, 22, 17, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+        act1 = WorkActivityLog.objects.get(employee=self.emp, date=nepali_date(2083, 8, 22))
+        self.assertEqual(act1.end_time, time(17, 0))
+        self.assertEqual(act1.duration_minutes, 30)
+        self.assertTrue(act1.auto_closed)
+
+        # 2. Auto Check-Out also auto-closes open break at 17:00
+        self.org_settings.checkout_mode = 'auto'
+        self.org_settings.auto_checkout_enabled_since = nepali_date(2083, 8, 23)
+        self.org_settings.save()
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 8, 23, 9, 30, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 23, 16, 40, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'lunch'}).status_code, status.HTTP_201_CREATED)
+
+            # At 17:10 today-status triggers Auto Check-Out at 17:00 AND auto-closes lunch at 17:00
+            mock_dt.now.return_value = real_ndt(2083, 8, 23, 17, 10, 0)
+            st_res = self.client.get('/api/attendance/today-status/')
+            self.assertFalse(st_res.data['is_checked_in'])
+            self.assertIsNone(st_res.data['active_activity'])
+            self.assertEqual(st_res.data['today_break_minutes'], 20)
+
+        act2 = WorkActivityLog.objects.get(employee=self.emp, date=nepali_date(2083, 8, 23))
+        self.assertEqual(act2.end_time, time(17, 0))
+        self.assertEqual(act2.duration_minutes, 20)
+        self.assertTrue(act2.auto_closed)
+
+
+
 
 
 

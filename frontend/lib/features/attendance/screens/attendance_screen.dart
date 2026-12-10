@@ -108,6 +108,20 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   int _overtimeMinutesToday = 0;
   String _overtimeLabelToday = '';
 
+  // Independent Break & Work Activity state
+  Map<String, dynamic>? _activeActivity;
+  int _todayBreakMinutes = 0;
+  int _todayWorkActivityMinutes = 0;
+  int _maxDailyBreakMinutes = 60;
+  bool _isHighBreakToday = false;
+  List _todayActivities = [];
+  String _selectedActivityCategory = 'lunch';
+  final _activityNoteCtrl = TextEditingController();
+  bool _activityActionLoading = false;
+
+  // Admin live presence & break status keyed by employee_id
+  Map<int, Map<String, dynamic>> _adminTodayPresence = {};
+
   // Geofence & Governance Settings state
   final _officeLatCtrl = TextEditingController();
   final _officeLngCtrl = TextEditingController();
@@ -115,6 +129,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   final _maxFreeCorrectionsCtrl = TextEditingController(text: '2');
   final _correctionPenaltyCtrl = TextEditingController(text: '0.5');
   final _overtimeGraceCtrl = TextEditingController(text: '10');
+  final _maxDailyBreakCtrl = TextEditingController(text: '60');
   bool _enableInOffice = true;
   bool _enableRemote = true;
   bool _enableDailyPerformance = true;
@@ -164,6 +179,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     _maxFreeCorrectionsCtrl.dispose();
     _correctionPenaltyCtrl.dispose();
     _overtimeGraceCtrl.dispose();
+    _maxDailyBreakCtrl.dispose();
+    _activityNoteCtrl.dispose();
     super.dispose();
   }
 
@@ -395,10 +412,116 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _overtimeMinutesToday =
               ((d['overtime_minutes_today'] ?? 0) as num).toInt();
           _overtimeLabelToday = (d['overtime_label_today'] ?? '').toString();
+          _activeActivity = d['active_activity'] is Map
+              ? Map<String, dynamic>.from(d['active_activity'] as Map)
+              : null;
+          _todayBreakMinutes =
+              ((d['today_break_minutes'] ?? 0) as num).toInt();
+          _todayWorkActivityMinutes =
+              ((d['today_work_activity_minutes'] ?? 0) as num).toInt();
+          _maxDailyBreakMinutes =
+              ((d['max_daily_break_minutes'] ?? 60) as num).toInt();
+          _isHighBreakToday = d['is_high_break_today'] == true;
+          _todayActivities = d['today_activities'] is List
+              ? List.from(d['today_activities'] as List)
+              : [];
           _statusFetchedAt = DateTime.now();
         });
       }
     } catch (_) {}
+  }
+
+  Future<void> _startWorkActivity() async {
+    if (_activityActionLoading) return;
+    final note = _activityNoteCtrl.text.trim();
+    if (_selectedActivityCategory == 'other' && note.isEmpty) {
+      _showSnack('⚠️ Please enter a brief reason when selecting Other.',
+          AppColors.warning);
+      return;
+    }
+    setState(() => _activityActionLoading = true);
+    try {
+      final res = await ApiService().post(
+        '${AppConstants.attendanceBase}/activities/start/',
+        data: {
+          'category': _selectedActivityCategory,
+          'note': note,
+        },
+      );
+      if (!mounted) return;
+      _activityNoteCtrl.clear();
+      final d = res.data;
+      final act = d['activity'] is Map
+          ? Map<String, dynamic>.from(d['activity'] as Map)
+          : null;
+      setState(() {
+        _activeActivity = act;
+        _todayBreakMinutes =
+            ((d['today_break_minutes'] ?? _todayBreakMinutes) as num).toInt();
+        _todayWorkActivityMinutes = ((d['today_work_activity_minutes'] ??
+                _todayWorkActivityMinutes) as num)
+            .toInt();
+        _isHighBreakToday = d['is_high_break_today'] == true;
+        if (d['today_activities'] is List) {
+          _todayActivities = List.from(d['today_activities'] as List);
+        }
+        _statusFetchedAt = DateTime.now();
+      });
+      final label = act?['category_label']?.toString() ?? 'Activity';
+      _showSnack('⏱️ Started $label', AppColors.primary);
+      await _loadDailyHistory();
+    } catch (e) {
+      if (mounted) {
+        _showSnack('⚠️ ${ApiService.getErrorMessage(e)}', AppColors.warning);
+      }
+    } finally {
+      if (mounted) setState(() => _activityActionLoading = false);
+    }
+  }
+
+  Future<void> _endWorkActivity() async {
+    if (_activityActionLoading) return;
+    setState(() => _activityActionLoading = true);
+    try {
+      final res = await ApiService().post(
+        '${AppConstants.attendanceBase}/activities/end/',
+      );
+      if (!mounted) return;
+      final d = res.data;
+      final closed = d['activity'] is Map ? d['activity'] as Map : null;
+      final label = closed?['category_label']?.toString() ?? 'Activity';
+      final mins = ((closed?['duration_minutes'] ?? 0) as num).toInt();
+      setState(() {
+        _activeActivity = null;
+        _todayBreakMinutes =
+            ((d['today_break_minutes'] ?? _todayBreakMinutes) as num).toInt();
+        _todayWorkActivityMinutes = ((d['today_work_activity_minutes'] ??
+                _todayWorkActivityMinutes) as num)
+            .toInt();
+        _isHighBreakToday = d['is_high_break_today'] == true;
+        if (d['today_activities'] is List) {
+          _todayActivities = List.from(d['today_activities'] as List);
+        }
+        _statusFetchedAt = DateTime.now();
+      });
+      _showSnack('✅ Ended $label (${mins}m logged)', AppColors.success);
+      await _loadDailyHistory();
+    } catch (e) {
+      if (mounted) {
+        _showSnack('⚠️ ${ApiService.getErrorMessage(e)}', AppColors.warning);
+      }
+    } finally {
+      if (mounted) setState(() => _activityActionLoading = false);
+    }
+  }
+
+  String _formatDurationMins(int mins) {
+    if (mins <= 0) return '0m';
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    if (h == 0) return '${m}m';
+    if (m == 0) return '${h}h';
+    return '${h}h ${m}m';
   }
 
   Future<void> _loadStats() async {
@@ -433,12 +556,32 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   Future<void> _loadEmployees() async {
     setState(() => _employeesLoading = true);
     try {
-      final res =
-          await ApiService().get('${AppConstants.organizationBase}/employees/');
+      final results = await Future.wait([
+        ApiService().get('${AppConstants.organizationBase}/employees/'),
+        ApiService()
+            .get('${AppConstants.attendanceBase}/today-attendance-status/')
+            .catchError((_) => Response(
+                  requestOptions: RequestOptions(path: ''),
+                  data: const [],
+                )),
+      ]);
       if (mounted) {
+        final empRes = results[0];
+        final presRes = results[1];
+        final presMap = <int, Map<String, dynamic>>{};
+        if (presRes.data is List) {
+          for (final item in (presRes.data as List)) {
+            if (item is Map && item['employee_id'] != null) {
+              final id = (item['employee_id'] as num).toInt();
+              presMap[id] = Map<String, dynamic>.from(item);
+            }
+          }
+        }
         setState(() {
-          _employees =
-              res.data is List ? res.data : (res.data['results'] ?? []);
+          _employees = empRes.data is List
+              ? empRes.data
+              : (empRes.data['results'] ?? []);
+          _adminTodayPresence = presMap;
           _employeesLoading = false;
         });
       }
@@ -815,6 +958,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               _parseTimeOfDay(d['check_out_time']?.toString());
           _overtimeGraceCtrl.text =
               '${d['overtime_grace_minutes'] ?? 10}';
+          _maxDailyBreakCtrl.text =
+              '${d['max_daily_break_minutes'] ?? 60}';
           _geofenceLoading = false;
         });
       }
@@ -888,6 +1033,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         'check_out_time': _formatTimeForApi(_settingsCheckOutTime),
         'overtime_grace_minutes':
             int.tryParse(_overtimeGraceCtrl.text.trim()) ?? 10,
+        'max_daily_break_minutes':
+            int.tryParse(_maxDailyBreakCtrl.text.trim()) ?? 60,
         'max_free_corrections_per_month':
             int.tryParse(_maxFreeCorrectionsCtrl.text.trim()) ?? 2,
         'correction_penalty_points':
@@ -3089,6 +3236,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
             }),
           ],
 
+          if (_isCheckedIn || _todayActivities.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildBreakActivityCard(isMobile),
+          ],
+
           const SizedBox(height: 24),
 
           // Daily Session History
@@ -3228,6 +3380,333 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         ],
       );
 
+  Widget _buildBreakActivityCard(bool isMobile) {
+    final active = _activeActivity;
+    final isBreakActive = active != null && active['is_break'] == true;
+    final activeColor = active == null
+        ? AppColors.primary
+        : (isBreakActive ? const Color(0xFFD97706) : const Color(0xFF2563EB));
+    final activeLabel = active?['category_label']?.toString() ?? 'Break';
+    final activeNote = active?['note']?.toString() ?? '';
+    final activeElapsedSecs =
+        ((active?['elapsed_seconds'] ?? 0) as num).toInt();
+
+    const categories = [
+      (id: 'lunch', label: 'Lunch', isBreak: true, icon: Iconsax.cup),
+      (id: 'tea', label: 'Tea / Coffee', isBreak: true, icon: Iconsax.coffee),
+      (id: 'personal', label: 'Personal', isBreak: true, icon: Iconsax.user),
+      (id: 'other', label: 'Other', isBreak: true, icon: Iconsax.more_circle),
+      (id: 'meeting', label: 'Meeting', isBreak: false, icon: Iconsax.people),
+      (
+        id: 'field_visit',
+        label: 'Field Visit',
+        isBreak: false,
+        icon: Iconsax.routing
+      ),
+    ];
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.all(isMobile ? 14 : 18),
+      decoration: BoxDecoration(
+        color: active != null
+            ? activeColor.withValues(alpha: 0.08)
+            : context.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: active != null
+              ? activeColor.withValues(alpha: 0.45)
+              : context.border,
+          width: active != null ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: activeColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  active != null
+                      ? (isBreakActive ? Iconsax.coffee : Iconsax.people)
+                      : Iconsax.timer_pause,
+                  size: 18,
+                  color: activeColor,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      active != null
+                          ? (isBreakActive
+                              ? 'Currently on $activeLabel Break'
+                              : 'Currently in $activeLabel')
+                          : 'Breaks & Work Activity',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color:
+                            active != null ? activeColor : context.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      active != null
+                          ? (activeNote.isNotEmpty
+                              ? activeNote
+                              : (isBreakActive
+                                  ? 'Break time is tracked separately from shift attendance'
+                                  : 'Productive work activity (not deducted from Net Active Hours)'))
+                          : 'Log lunch, tea, personal breaks, or meetings independently of attendance',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_todayBreakMinutes > 0 || _isHighBreakToday)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: (_isHighBreakToday
+                            ? AppColors.error
+                            : const Color(0xFFD97706))
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _isHighBreakToday
+                        ? 'High Break • ${_formatDurationMins(_todayBreakMinutes)}'
+                        : 'Break: ${_formatDurationMins(_todayBreakMinutes)}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: _isHighBreakToday
+                          ? AppColors.error
+                          : const Color(0xFFD97706),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (active != null) ...[
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      'Elapsed: ',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    LiveAttendanceTimer(
+                      initialSeconds: activeElapsedSecs,
+                      anchorTime: _statusFetchedAt,
+                    ),
+                  ],
+                ),
+                ElevatedButton.icon(
+                  onPressed: _activityActionLoading ? null : _endWorkActivity,
+                  icon: _activityActionLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Iconsax.play, size: 15, color: Colors.white),
+                  label: const Text(
+                    'Resume Work',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                        color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: activeColor,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 10),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (_isCheckedIn) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: categories.map((cat) {
+                final selected = _selectedActivityCategory == cat.id;
+                final chipColor = cat.isBreak
+                    ? const Color(0xFFD97706)
+                    : const Color(0xFF2563EB);
+                return ChoiceChip(
+                  avatar: Icon(
+                    cat.icon,
+                    size: 14,
+                    color: selected ? Colors.white : chipColor,
+                  ),
+                  label: Text(
+                    cat.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : context.textPrimary,
+                    ),
+                  ),
+                  selected: selected,
+                  selectedColor: chipColor,
+                  backgroundColor: context.card,
+                  side: BorderSide(
+                    color: selected
+                        ? chipColor
+                        : chipColor.withValues(alpha: 0.3),
+                  ),
+                  onSelected: (_) =>
+                      setState(() => _selectedActivityCategory = cat.id),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _activityNoteCtrl,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: _selectedActivityCategory == 'other'
+                          ? 'Reason (required for Other)...'
+                          : 'Optional note (e.g. client call, quick tea)...',
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                ElevatedButton.icon(
+                  onPressed: _activityActionLoading ? null : _startWorkActivity,
+                  icon: _activityActionLoading
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Iconsax.timer_pause,
+                          size: 15, color: Colors.white),
+                  label: const Text(
+                    'Start',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                        color: Colors.white),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 11),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (_todayActivities.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Divider(color: context.border, height: 1),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ..._todayActivities.map((raw) {
+                  final a = raw as Map;
+                  final isBrk = a['is_break'] == true;
+                  final isAct = a['is_active'] == true;
+                  final lbl = a['category_label']?.toString() ?? 'Break';
+                  final mins = ((a['duration_minutes'] ?? 0) as num).toInt();
+                  final c = isBrk
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF2563EB);
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: c.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: c.withValues(alpha: 0.25)),
+                    ),
+                    child: Text(
+                      isAct
+                          ? '$lbl • Active'
+                          : '$lbl • ${_formatDurationMins(mins)}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: c,
+                      ),
+                    ),
+                  );
+                }),
+                if (_todayWorkActivityMinutes > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: context.card,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Work Activity: ${_formatDurationMins(_todayWorkActivityMinutes)}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                if (_maxDailyBreakMinutes > 0 && _todayBreakMinutes > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: context.card,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Daily Limit: ${_formatDurationMins(_maxDailyBreakMinutes)}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   void _showLogDetails(Map log) {
     final isAdmin = ref.read(currentUserProvider)?.canManage ?? false;
     String formatTime(String? t) {
@@ -3361,6 +3840,81 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 ],
               ),
               const SizedBox(height: 18),
+              if (log['activities'] != null &&
+                  (log['activities'] as List).isNotEmpty) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Breaks & Work Activities',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w800, fontSize: 13.5)),
+                    Text(
+                      'Break: ${_formatDurationMins(((log['break_minutes'] ?? 0) as num).toInt())} • Net: ${((log['net_hours'] ?? log['total_hours'] ?? 0) as num).toDouble().toStringAsFixed(1)}h',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: log['is_high_break'] == true
+                            ? AppColors.error
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...(log['activities'] as List).map((raw) {
+                  final act = raw as Map;
+                  final isBrk = act['is_break'] == true;
+                  final lbl = act['category_label']?.toString() ?? 'Break';
+                  final note = act['note']?.toString() ?? '';
+                  final mins = ((act['duration_minutes'] ?? 0) as num).toInt();
+                  final isAct = act['is_active'] == true;
+                  final c = isBrk
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF2563EB);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: c.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: c.withValues(alpha: 0.2)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '$lbl (${isBrk ? 'Break' : 'Work Activity'})',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                  color: c,
+                                ),
+                              ),
+                              if (note.isNotEmpty)
+                                Text(
+                                  note,
+                                  style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppColors.textSecondary),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          '${formatTime(act['start_time']?.toString())} → ${isAct ? 'Active' : formatTime(act['end_time']?.toString())} (${_formatDurationMins(mins)})',
+                          style: const TextStyle(
+                              fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 18),
+              ],
               if (log['history'] != null &&
                   (log['history'] as List).isNotEmpty) ...[
                 const Text('Multi-Session Timeline',
@@ -3558,11 +4112,24 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               final empType =
                   (emp['employee_type'] as String? ?? '').replaceAll('_', ' ');
               final empId = emp['id'] as int;
+              final livePres = _adminTodayPresence[empId];
+              final liveAct = livePres?['active_activity'] is Map
+                  ? livePres!['active_activity'] as Map
+                  : null;
+              final todayBrk =
+                  ((livePres?['today_break_minutes'] ?? 0) as num).toInt();
+              final isHighBrk = livePres?['is_high_break_today'] == true;
 
               return _EmployeeAttendanceCard(
                 name: fullName,
                 employeeType: empType,
                 avatarUrl: avatar,
+                activeActivityLabel: liveAct?['category_label']?.toString(),
+                activeActivityIsBreak: liveAct?['is_break'] == true,
+                activeActivityMinutes:
+                    ((liveAct?['duration_minutes'] ?? 0) as num).toInt(),
+                todayBreakMinutes: todayBrk,
+                isHighBreakToday: isHighBrk,
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(
@@ -4627,6 +5194,21 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                     ),
                   ),
                 ],
+                const SizedBox(height: 14),
+                Divider(color: context.border, height: 1),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _maxDailyBreakCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Daily Break Warning Threshold (Minutes)',
+                    hintText: 'e.g. 60',
+                    helperText:
+                        'Shows an informational "High Break" fluctuation alert for Admin when daily breaks exceed this limit (does not affect payroll).',
+                    helperMaxLines: 2,
+                    prefixIcon: Icon(Iconsax.coffee, size: 18),
+                  ),
+                ),
               ],
             ),
           ),
@@ -4888,12 +5470,22 @@ class _EmployeeAttendanceCard extends StatelessWidget {
   final String name;
   final String employeeType;
   final String? avatarUrl;
+  final String? activeActivityLabel;
+  final bool activeActivityIsBreak;
+  final int activeActivityMinutes;
+  final int todayBreakMinutes;
+  final bool isHighBreakToday;
   final VoidCallback onTap;
 
   const _EmployeeAttendanceCard({
     required this.name,
     required this.employeeType,
     this.avatarUrl,
+    this.activeActivityLabel,
+    this.activeActivityIsBreak = true,
+    this.activeActivityMinutes = 0,
+    this.todayBreakMinutes = 0,
+    this.isHighBreakToday = false,
     required this.onTap,
   });
 
@@ -4964,6 +5556,51 @@ class _EmployeeAttendanceCard extends StatelessWidget {
                         color: AppColors.primary),
                   ),
                 ),
+                if (activeActivityLabel != null &&
+                    activeActivityLabel!.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: (activeActivityIsBreak
+                              ? const Color(0xFFD97706)
+                              : const Color(0xFF2563EB))
+                          .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${activeActivityIsBreak ? 'On' : 'In'} $activeActivityLabel • ${activeActivityMinutes}m',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: activeActivityIsBreak
+                            ? const Color(0xFFD97706)
+                            : const Color(0xFF2563EB),
+                      ),
+                    ),
+                  ),
+                ] else if (isHighBreakToday) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppColors.error.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'High Break • ${todayBreakMinutes}m',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.error,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 const Text('Tap to view history →',
                     style: TextStyle(
@@ -4999,6 +5636,10 @@ class _AttendanceLogTile extends StatelessWidget {
         ? log['overtime_label'].toString()
         : '+${overtimeMinutes}m OT';
     final isAutoCheckedOut = log['is_auto_checked_out'] == true;
+    final int breakMinutes = ((log['break_minutes'] ?? 0) as num).toInt();
+    final bool isHighBreak = log['is_high_break'] == true;
+    final double netHours =
+        ((log['net_hours'] ?? log['total_hours'] ?? 0) as num).toDouble();
     final isActiveToday = log['is_active_today'] == true;
     final hasOpenSession = log['has_open_session'] == true ||
         (checkedIn && !checkedOut);
@@ -5110,6 +5751,35 @@ class _AttendanceLogTile extends StatelessWidget {
                       Text('${hours.toStringAsFixed(1)}h',
                           style: const TextStyle(
                               fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (breakMinutes > 0)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: (isHighBreak
+                                  ? AppColors.error
+                                  : const Color(0xFF64748B))
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                          border: isHighBreak
+                              ? Border.all(
+                                  color: AppColors.error.withValues(alpha: 0.4))
+                              : null,
+                        ),
+                        child: Text(
+                          isHighBreak
+                              ? 'High Break ${breakMinutes}m • Net ${netHours.toStringAsFixed(1)}h'
+                              : 'Break ${breakMinutes}m • Net ${netHours.toStringAsFixed(1)}h',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: isHighBreak
+                                ? AppColors.error
+                                : context.textSecondary,
+                          ),
+                        ),
+                      ),
                     if (isOvertime)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

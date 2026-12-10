@@ -3541,15 +3541,71 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                                               ),
                                               const SizedBox(width: 12),
                                               Expanded(
-                                                child: Text(
-                                                  name,
-                                                  style: TextStyle(
-                                                    fontSize: 13,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: ctx.textPrimary,
-                                                  ),
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      name,
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: ctx.textPrimary,
+                                                      ),
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
+                                                    if (emp['active_activity']
+                                                        is Map) ...[
+                                                      const SizedBox(height: 2),
+                                                      Builder(builder: (_) {
+                                                        final act = emp[
+                                                                'active_activity']
+                                                            as Map;
+                                                        final isBrk =
+                                                            act['is_break'] ==
+                                                                true;
+                                                        final lbl = act[
+                                                                    'category_label']
+                                                                ?.toString() ??
+                                                            'Break';
+                                                        final mins =
+                                                            ((act['duration_minutes'] ??
+                                                                        0)
+                                                                    as num)
+                                                                .toInt();
+                                                        final c = isBrk
+                                                            ? const Color(
+                                                                0xFFD97706)
+                                                            : const Color(
+                                                                0xFF2563EB);
+                                                        return Text(
+                                                          '${isBrk ? 'On' : 'In'} $lbl • ${mins}m',
+                                                          style: TextStyle(
+                                                            fontSize: 11,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                            color: c,
+                                                          ),
+                                                        );
+                                                      }),
+                                                    ] else if (emp[
+                                                            'is_high_break_today'] ==
+                                                        true) ...[
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        'High Break • ${((emp['today_break_minutes'] ?? 0) as num).toInt()}m',
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color:
+                                                              AppColors.error,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ],
                                                 ),
                                               ),
                                               const SizedBox(width: 8),

@@ -581,3 +581,76 @@ class AttendanceCorrectionRequest(SoftDeleteModel):
     def __str__(self):
         return f"Correction by {self.employee} for {self.requested_date} ({self.status})"
 
+
+class WorkActivityLog(models.Model):
+    """
+    Independent daily Break & Work Activity log (Lunch, Tea/Coffee, Personal, Other,
+    Meeting, Field Visit). Completely decoupled from core Attendance / CheckInOut and
+    payroll calculations — used for Admin live status visibility, Net Active Hours,
+    and informational High Break fluctuation indicators.
+    """
+    CATEGORY_CHOICES = (
+        ('lunch', 'Lunch'),
+        ('tea', 'Tea / Coffee'),
+        ('personal', 'Personal'),
+        ('other', 'Other'),
+        ('meeting', 'Meeting'),
+        ('field_visit', 'Field Visit'),
+    )
+    BREAK_CATEGORIES = frozenset({'lunch', 'tea', 'personal', 'other'})
+
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name='activity_logs'
+    )
+    employee = models.ForeignKey(
+        Employee, on_delete=models.CASCADE, related_name='activity_logs'
+    )
+    date = NepaliDateField()
+    category = models.CharField(max_length=32, choices=CATEGORY_CHOICES, default='lunch')
+    is_break = models.BooleanField(default=True)
+    note = models.CharField(max_length=255, blank=True, default='')
+    start_time = models.TimeField()
+    end_time = models.TimeField(null=True, blank=True)
+    duration_minutes = models.PositiveIntegerField(default=0)
+    auto_closed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['start_time', 'id']
+        indexes = [
+            models.Index(fields=['organization', 'date']),
+            models.Index(fields=['employee', 'date']),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.is_break = self.category in self.BREAK_CATEGORIES
+        super().save(*args, **kwargs)
+
+    @property
+    def category_label(self) -> str:
+        return dict(self.CATEGORY_CHOICES).get(self.category, self.category.replace('_', ' ').title())
+
+    def compute_duration_seconds(self, now_time=None) -> int:
+        import datetime as _py_dt
+
+        ref_end = self.end_time or now_time
+        if not self.start_time or not ref_end:
+            return 0
+        base = _py_dt.date(2000, 1, 1)
+        start_dt = _py_dt.datetime.combine(base, self.start_time)
+        end_dt = _py_dt.datetime.combine(base, ref_end)
+        diff = int((end_dt - start_dt).total_seconds())
+        return max(0, diff)
+
+    def close_at(self, end_time, auto_closed: bool = False):
+        self.end_time = end_time
+        secs = self.compute_duration_seconds(now_time=end_time)
+        self.duration_minutes = int(secs // 60)
+        self.auto_closed = auto_closed
+        self.save(update_fields=['end_time', 'duration_minutes', 'auto_closed'])
+
+    def __str__(self):
+        state = f"{self.duration_minutes}m" if self.end_time else "active"
+        return f"{self.employee} - {self.category_label} on {self.date} ({state})"
+
+

@@ -2,7 +2,14 @@ import nepali_datetime
 from rest_framework import serializers
 
 from organization.models import Employee
-from attendance.models import CheckInOut, Attendance, RemoteWorkPermission, RemoteWorkRequest, AttendanceCorrectionRequest
+from attendance.models import (
+    CheckInOut,
+    Attendance,
+    RemoteWorkPermission,
+    RemoteWorkRequest,
+    AttendanceCorrectionRequest,
+    WorkActivityLog,
+)
 
 
 class CheckInOutSerializer(serializers.ModelSerializer):
@@ -10,6 +17,51 @@ class CheckInOutSerializer(serializers.ModelSerializer):
         model = CheckInOut
         fields = ['id', 'check_in', 'check_out', 'is_auto_checked_out', 'overtime_minutes']
         order_by = 'id'
+
+
+class WorkActivityLogSerializer(serializers.ModelSerializer):
+    employee_name = serializers.SerializerMethodField()
+    category_label = serializers.CharField(read_only=True)
+    date = serializers.SerializerMethodField()
+
+    class Meta:
+        model = WorkActivityLog
+        fields = [
+            'id',
+            'employee',
+            'employee_name',
+            'date',
+            'category',
+            'category_label',
+            'is_break',
+            'note',
+            'start_time',
+            'end_time',
+            'duration_minutes',
+            'auto_closed',
+            'created_at',
+        ]
+        read_only_fields = [
+            'id',
+            'employee',
+            'employee_name',
+            'date',
+            'category_label',
+            'is_break',
+            'start_time',
+            'end_time',
+            'duration_minutes',
+            'auto_closed',
+            'created_at',
+        ]
+
+    def get_employee_name(self, obj):
+        if obj.employee and obj.employee.user:
+            return obj.employee.user.full_name
+        return ''
+
+    def get_date(self, obj):
+        return str(obj.date) if obj.date else None
 
 
 class EmployeeSerializer(serializers.ModelSerializer):

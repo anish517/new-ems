@@ -53,6 +53,7 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
   int _daysPresent = 0;
   double _totalHours = 0;
   int _totalOvertimeMinutes = 0;
+  int _totalBreakMinutes = 0;
   DateTime _logsFetchedAt = DateTime.now();
 
   @override
@@ -74,12 +75,14 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
       final days = all.where((l) => l['check_in_time'] != null).length;
       final hours = all.fold<double>(0, (sum, l) => sum + ((l['total_hours'] ?? 0) as num).toDouble());
       final otMins = all.fold<int>(0, (sum, l) => sum + ((l['overtime_minutes'] ?? 0) as num).toInt());
+      final brkMins = all.fold<int>(0, (sum, l) => sum + ((l['break_minutes'] ?? 0) as num).toInt());
 
       setState(() {
         _logs = all;
         _daysPresent = days;
         _totalHours = hours;
         _totalOvertimeMinutes = otMins;
+        _totalBreakMinutes = brkMins;
         _logsFetchedAt = DateTime.now();
         _loading = false;
       });
@@ -189,6 +192,61 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                 ],
               ),
               const SizedBox(height: 18),
+
+              if (log['activities'] != null && (log['activities'] as List).isNotEmpty) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Breaks & Work Activities', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+                    Text(
+                      'Break: ${((log['break_minutes'] ?? 0) as num).toInt()}m • Net: ${((log['net_hours'] ?? log['total_hours'] ?? 0) as num).toDouble().toStringAsFixed(1)}h',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: log['is_high_break'] == true ? AppColors.error : AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...(log['activities'] as List).map((raw) {
+                  final act = raw as Map;
+                  final isBrk = act['is_break'] == true;
+                  final lbl = act['category_label']?.toString() ?? 'Break';
+                  final note = act['note']?.toString() ?? '';
+                  final mins = ((act['duration_minutes'] ?? 0) as num).toInt();
+                  final isAct = act['is_active'] == true;
+                  final c = isBrk ? const Color(0xFFD97706) : const Color(0xFF2563EB);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: c.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: c.withValues(alpha: 0.2)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('$lbl (${isBrk ? 'Break' : 'Work Activity'})', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: c)),
+                              if (note.isNotEmpty)
+                                Text(note, style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          '${formatTime(act['start_time']?.toString())} → ${isAct ? 'Active' : formatTime(act['end_time']?.toString())} (${mins}m)',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 18),
+              ],
 
               if (log['history'] != null && (log['history'] as List).isNotEmpty) ...[
                 const Text('Multi-Session Breakdown', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
@@ -496,6 +554,13 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                                           ? 'OT: ${_totalOvertimeMinutes ~/ 60}h ${_totalOvertimeMinutes % 60}m'
                                           : 'OT: ${_totalOvertimeMinutes}m',
                                     ),
+                                  if (_totalBreakMinutes > 0)
+                                    _SummaryChip(
+                                      icon: Iconsax.coffee,
+                                      label: _totalBreakMinutes >= 60
+                                          ? 'Breaks: ${_totalBreakMinutes ~/ 60}h ${_totalBreakMinutes % 60}m'
+                                          : 'Breaks: ${_totalBreakMinutes}m',
+                                    ),
                                 ],
                               ),
                             ],
@@ -592,6 +657,9 @@ class _AttendanceLogTile extends StatelessWidget {
         ? log['overtime_label'].toString()
         : '+${overtimeMinutes}m OT';
     final isAutoCheckedOut = log['is_auto_checked_out'] == true;
+    final int breakMinutes = ((log['break_minutes'] ?? 0) as num).toInt();
+    final bool isHighBreak = log['is_high_break'] == true;
+    final double netHours = ((log['net_hours'] ?? log['total_hours'] ?? 0) as num).toDouble();
     final isActiveToday = log['is_active_today'] == true;
     final hasOpenSession =
         log['has_open_session'] == true || (checkedIn && !checkedOut);
@@ -680,6 +748,26 @@ class _AttendanceLogTile extends StatelessWidget {
                       Text('${hours.toStringAsFixed(1)}h',
                           style: const TextStyle(
                               fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (breakMinutes > 0)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: (isHighBreak ? AppColors.error : const Color(0xFF64748B)).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                          border: isHighBreak ? Border.all(color: AppColors.error.withValues(alpha: 0.4)) : null,
+                        ),
+                        child: Text(
+                          isHighBreak
+                              ? 'High Break ${breakMinutes}m • Net ${netHours.toStringAsFixed(1)}h'
+                              : 'Break ${breakMinutes}m • Net ${netHours.toStringAsFixed(1)}h',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: isHighBreak ? AppColors.error : context.textSecondary,
+                          ),
+                        ),
+                      ),
                     if (isOvertime)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

@@ -508,6 +508,10 @@ class OrganizationSettings(models.Model):
         blank=True,
         help_text="Nepali date when Auto Check-Out was enabled (prevents retroactively closing older sessions)",
     )
+    max_daily_break_minutes = models.PositiveIntegerField(
+        default=60,
+        help_text="Soft daily break threshold in minutes before flagging High Break fluctuation (informational only)",
+    )
 
     # Performance feature toggle
     enable_daily_performance = models.BooleanField(default=True, verbose_name="Enable Daily Performance")

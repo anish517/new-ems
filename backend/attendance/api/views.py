@@ -6,13 +6,23 @@ from rest_framework.permissions import IsAuthenticated, BasePermission, AllowAny
 from django.http import HttpResponse
 import csv
 
-from attendance.models import Attendance, CheckInOut, RemoteWorkPermission, RemoteWorkRequest, AttendanceCorrectionRequest
+from attendance.models import (
+    Attendance,
+    CheckInOut,
+    RemoteWorkPermission,
+    RemoteWorkRequest,
+    AttendanceCorrectionRequest,
+    WorkActivityLog,
+)
 from attendance.utils import is_within_radius
 from attendance.schedule_utils import (
+    close_open_activities_for_employee,
     compute_overtime_minutes,
     format_overtime_label,
     format_time_12h,
     is_within_check_in_window,
+    serialize_work_activity,
+    summarize_activities_for_day,
     sync_auto_checkout_for_employee,
     sync_auto_checkout_for_org,
 )
@@ -444,6 +454,11 @@ class CheckOut(APIView):
         except ValueError as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Auto-close any open break/activity so timers never leak past check-out
+        close_open_activities_for_employee(
+            request.user.employee, now_np.date(), check_in.check_out, auto_closed=True
+        )
+
         # Compute & persist overtime in Manual Check-Out mode
         if org_settings and org_settings.checkout_mode == 'manual' and org_settings.check_out_time:
             ot_mins = compute_overtime_minutes(
@@ -514,7 +529,7 @@ class TodayAttendanceStatusAPIView(APIView):
         today = now_np.date()
 
         schedule_meta = {
-            'checkout_mode': 'manual',
+            'checkout_mode': 'auto',
             'enforce_check_in_window': False,
             'check_in_time_window': None,
             'check_out_time_window': None,
@@ -525,6 +540,12 @@ class TodayAttendanceStatusAPIView(APIView):
             'overtime_minutes_today': 0,
             'is_overtime_today': False,
             'overtime_label_today': '',
+            'active_activity': None,
+            'today_break_minutes': 0,
+            'today_work_activity_minutes': 0,
+            'max_daily_break_minutes': 60,
+            'is_high_break_today': False,
+            'today_activities': [],
         }
         empty_payload = {
             'is_checked_in': False,
@@ -545,17 +566,42 @@ class TodayAttendanceStatusAPIView(APIView):
         org_settings = OrganizationSettings.objects.filter(organization=org).first() if org else None
         sync_auto_checkout_for_employee(employee, org_settings=org_settings, now_np=now_np)
 
+        max_daily_break = 60
         if org_settings:
             within_window, window_err = is_within_check_in_window(now_np.time(), org_settings)
+            max_daily_break = int(
+                org_settings.max_daily_break_minutes
+                if org_settings.max_daily_break_minutes is not None
+                else 60
+            )
             schedule_meta.update({
-                'checkout_mode': org_settings.checkout_mode or 'manual',
+                'checkout_mode': org_settings.checkout_mode or 'auto',
                 'enforce_check_in_window': bool(org_settings.enforce_check_in_window),
                 'check_in_time_window': str(org_settings.check_in_time) if org_settings.check_in_time else None,
                 'check_out_time_window': str(org_settings.check_out_time) if org_settings.check_out_time else None,
                 'overtime_grace_minutes': int(org_settings.overtime_grace_minutes if org_settings.overtime_grace_minutes is not None else 10),
+                'max_daily_break_minutes': max_daily_break,
                 'is_within_check_in_window': within_window,
                 'check_in_window_message': window_err,
             })
+
+        # Independent daily break & work activity summary (read-only alongside attendance)
+        today_acts = list(
+            WorkActivityLog.objects.filter(employee=employee, date=today).select_related('employee__user')
+        )
+        act_summary = summarize_activities_for_day(
+            today_acts,
+            is_today=True,
+            now_time=now_np.time(),
+            max_daily_break_minutes=max_daily_break,
+        )
+        schedule_meta.update({
+            'active_activity': act_summary['active_activity'],
+            'today_break_minutes': act_summary['break_minutes'],
+            'today_work_activity_minutes': act_summary['work_activity_minutes'],
+            'is_high_break_today': act_summary['is_high_break'],
+            'today_activities': act_summary['activities'],
+        })
 
         attendance = Attendance.objects.filter(
             employee=employee, date=today
@@ -673,6 +719,30 @@ class AttendanceListAPIView(APIView):
         paginator.page_size = 50
         paginated_qs = paginator.paginate_queryset(qs, request)
 
+        max_daily_break = int(
+            org_settings.max_daily_break_minutes
+            if org_settings and org_settings.max_daily_break_minutes is not None
+            else 60
+        )
+
+        # Bulk-fetch WorkActivityLog rows for paginated records in 1 query (no N+1)
+        activities_by_key = {}
+        if paginated_qs:
+            emp_ids = {att.employee_id for att in paginated_qs}
+            dates = [att.date for att in paginated_qs if att.date is not None]
+            if emp_ids and dates:
+                min_d = min(dates)
+                max_d = max(dates)
+                act_qs = WorkActivityLog.objects.filter(
+                    organization=org,
+                    employee_id__in=emp_ids,
+                    date__gte=min_d,
+                    date__lte=max_d,
+                ).select_related('employee__user')
+                for act in act_qs:
+                    key = (act.employee_id, str(act.date))
+                    activities_by_key.setdefault(key, []).append(act)
+
         result = []
         for att in paginated_qs:
             checkins = list(att.check_ins_outs.all())
@@ -703,6 +773,17 @@ class AttendanceListAPIView(APIView):
                 day_overtime_minutes = max(day_overtime_minutes, live_ot)
             is_auto_checked_out = bool(last_co and last_co.is_auto_checked_out)
 
+            # Read-only independent break/activity breakdown (never alters total_hours)
+            day_acts = activities_by_key.get((att.employee_id, str(att.date)), [])
+            act_summary = summarize_activities_for_day(
+                day_acts,
+                is_today=(att.date == today_bs),
+                now_time=now_time,
+                max_daily_break_minutes=max_daily_break,
+            )
+            total_hours = round(total_secs / 3600, 2)
+            net_hours = round(max(0.0, total_hours - (act_summary['break_minutes'] / 60.0)), 2)
+
             history = []
             for ci_out in checkins_sorted:
                 history.append({
@@ -720,7 +801,8 @@ class AttendanceListAPIView(APIView):
                 'is_remote': att.is_remote,
                 'check_in_time': str(first_ci.check_in) if first_ci and first_ci.check_in else None,
                 'check_out_time': str(last_co.check_out) if last_co and last_co.check_out else None,
-                'total_hours': round(total_secs / 3600, 2),
+                'total_hours': total_hours,
+                'net_hours': net_hours,
                 'completed_seconds': total_secs,
                 'has_open_session': timing['has_open_session'],
                 'is_active_today': timing['is_active_today'],
@@ -729,6 +811,12 @@ class AttendanceListAPIView(APIView):
                 'is_overtime': day_overtime_minutes > 0,
                 'overtime_label': format_overtime_label(day_overtime_minutes),
                 'is_auto_checked_out': is_auto_checked_out,
+                'break_minutes': act_summary['break_minutes'],
+                'work_activity_minutes': act_summary['work_activity_minutes'],
+                'max_daily_break_minutes': max_daily_break,
+                'is_high_break': act_summary['is_high_break'],
+                'active_activity': act_summary['active_activity'],
+                'activities': act_summary['activities'],
                 'check_in_lat': str(att.check_in_lat) if att.check_in_lat else None,
                 'check_in_lng': str(att.check_in_lng) if att.check_in_lng else None,
                 'check_out_lat': str(att.check_out_lat) if att.check_out_lat else None,
@@ -762,7 +850,17 @@ class AdminTodayAttendanceStatusAPIView(APIView):
         if not org:
             return Response([])
 
-        today = nepali_datetime.date.today()
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+        now_time = now_np.time()
+
+        org_settings = OrganizationSettings.objects.filter(organization=org).first()
+        sync_auto_checkout_for_org(org, org_settings=org_settings, now_np=now_np)
+        max_daily_break = int(
+            org_settings.max_daily_break_minutes
+            if org_settings and org_settings.max_daily_break_minutes is not None
+            else 60
+        )
 
         # All employees in the org
         employees = Employee.objects.filter(
@@ -777,6 +875,13 @@ class AdminTodayAttendanceStatusAPIView(APIView):
             ).prefetch_related('check_ins_outs')
         }
 
+        # Today's break/activity records keyed by employee_id (1 bulk query)
+        today_acts_by_emp = {}
+        for act in WorkActivityLog.objects.filter(
+            organization=org, date=today
+        ).select_related('employee__user'):
+            today_acts_by_emp.setdefault(act.employee_id, []).append(act)
+
         result = []
         for emp in employees:
             att = today_records.get(emp.id)
@@ -786,12 +891,23 @@ class AdminTodayAttendanceStatusAPIView(APIView):
                 if first_ci and first_ci.check_in:
                     check_in_time = str(first_ci.check_in)
 
+            act_summary = summarize_activities_for_day(
+                today_acts_by_emp.get(emp.id, []),
+                is_today=True,
+                now_time=now_time,
+                max_daily_break_minutes=max_daily_break,
+            )
+
             result.append({
                 'employee_id': emp.id,
                 'employee_name': emp.user.full_name if emp.user else '',
                 'is_present': att is not None,
                 'check_in_time': check_in_time,
                 'date': str(today),
+                'active_activity': act_summary['active_activity'],
+                'today_break_minutes': act_summary['break_minutes'],
+                'today_work_activity_minutes': act_summary['work_activity_minutes'],
+                'is_high_break_today': act_summary['is_high_break'],
             })
 
         return Response(result)
@@ -1198,6 +1314,8 @@ class GenerateAttendanceReportAPIView(APIView):
             'Unpaid Leaves (Month)',
             'Half Leaves (Month)',
             'Total Working Hours (Month)',
+            'Total Break Time (Month)',
+            'Net Active Hours (Month)',
             'Total Overtime (Month)',
         ])
 
@@ -1209,13 +1327,25 @@ class GenerateAttendanceReportAPIView(APIView):
             unpaid_leaves = LeaveRequest.get_total_unpaid_leaves(employee, year, month)
             half_leaves = LeaveRequest.get_total_half_leaves(employee, year, month)
             
-            # Calculate total working hours & overtime in the month
+            # Calculate total working hours, independent break time & overtime in the month
             all_attendances = Attendance.objects.filter(employee=employee).prefetch_related('check_ins_outs')
             monthly_attendances = [a for a in all_attendances if getattr(a.date, 'year', None) == year and getattr(a.date, 'month', None) == month]
             
             total_sec = sum(a.total_working_hours[1] for a in monthly_attendances)
             h = int(total_sec // 3600)
             m = int((total_sec % 3600) // 60)
+
+            monthly_breaks = [
+                act for act in WorkActivityLog.objects.filter(employee=employee, is_break=True)
+                if getattr(act.date, 'year', None) == year and getattr(act.date, 'month', None) == month
+            ]
+            total_break_mins = sum(int(act.duration_minutes or 0) for act in monthly_breaks)
+            brk_h, brk_m = divmod(total_break_mins, 60)
+            brk_str = f'{brk_h}h {brk_m}m' if brk_h > 0 else f'{brk_m}m'
+
+            net_sec = max(0, int(total_sec) - (total_break_mins * 60))
+            net_h = int(net_sec // 3600)
+            net_m = int((net_sec % 3600) // 60)
 
             total_ot_mins = sum(
                 max((int(c.overtime_minutes or 0) for c in a.check_ins_outs.all()), default=0)
@@ -1232,6 +1362,8 @@ class GenerateAttendanceReportAPIView(APIView):
                 unpaid_leaves,
                 half_leaves,
                 f'{h}h {m}m',
+                brk_str,
+                f'{net_h}h {net_m}m',
                 ot_str,
             ])
 
@@ -1547,5 +1679,247 @@ class CorrectionMonthlySummaryAPIView(APIView):
             org_settings=org_settings,
         )
         return Response(stats, status=status.HTTP_200_OK)
+
+
+# ─── Independent Break & Work Activity Tracker ───────────────────────────────
+
+
+class WorkActivityListAPIView(APIView):
+    """
+    GET /api/attendance/activities/
+    - Employee: returns own breaks & work activities (filterable by date or nepali_year/nepali_month).
+    - Admin: returns organization activities (filterable by employee, date, nepali_year/month, active_only=true).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+        now_time = now_np.time()
+
+        org = getattr(user.employee, 'organization', None) if hasattr(user, 'employee') else None
+        if not org:
+            if user.organization.exists():
+                org = user.organization.first()
+            elif getattr(user, 'is_superuser', False) or getattr(user, 'is_hr', False):
+                from organization.models import Organization
+                org = Organization.objects.first()
+
+        if not org:
+            return Response([])
+
+        org_settings = OrganizationSettings.objects.filter(organization=org).first()
+        sync_auto_checkout_for_org(org, org_settings=org_settings, now_np=now_np)
+
+        qs = WorkActivityLog.objects.filter(organization=org).select_related(
+            'employee', 'employee__user'
+        ).order_by('-date', '-start_time', '-id')
+
+        if is_admin_user(user):
+            emp_id = request.GET.get('employee')
+            if emp_id:
+                qs = qs.filter(employee_id=emp_id)
+        else:
+            employee = getattr(user, 'employee', None)
+            if not employee:
+                return Response([])
+            qs = qs.filter(employee=employee)
+
+        date_str = request.GET.get('date')
+        if date_str:
+            try:
+                y, m, d = map(int, date_str.split('-'))
+                qs = qs.filter(date=nepali_datetime.date(y, m, d))
+            except Exception:
+                pass
+        else:
+            ny = request.GET.get('nepali_year')
+            nm = request.GET.get('nepali_month')
+            if ny and nm:
+                try:
+                    y, m = int(ny), int(nm)
+                    from calendar_app.utilities import total_days_in_month
+                    days = total_days_in_month(y, m)
+                    qs = qs.filter(
+                        date__gte=nepali_datetime.date(y, m, 1),
+                        date__lte=nepali_datetime.date(y, m, days),
+                    )
+                except Exception:
+                    pass
+
+        if str(request.GET.get('active_only', '')).lower() in ('1', 'true', 'yes'):
+            qs = qs.filter(date=today, end_time__isnull=True)
+
+        items = [
+            serialize_work_activity(act, is_today=(act.date == today), now_time=now_time)
+            for act in qs[:200]
+        ]
+        return Response(items, status=status.HTTP_200_OK)
+
+
+class StartWorkActivityAPIView(APIView):
+    """
+    POST /api/attendance/activities/start/
+    Starts an independent break or productive work activity for the current employee.
+    Requires an open CheckInOut session today (no GPS or selfie needed).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if is_admin_user(request.user):
+            return Response(
+                {"error": "Break and activity logging is reserved for employee staff members only."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        employee = getattr(request.user, 'employee', None)
+        if not employee or not employee.organization:
+            return Response({"error": "No employee profile linked to this account."}, status=status.HTTP_400_BAD_REQUEST)
+
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+        now_time = now_np.time()
+
+        org_settings = OrganizationSettings.objects.filter(organization=employee.organization).first()
+        sync_auto_checkout_for_employee(employee, org_settings=org_settings, now_np=now_np)
+
+        # Must currently be checked in today
+        has_open_checkin = CheckInOut.objects.filter(
+            attendance__employee=employee,
+            attendance__date=today,
+            check_in__isnull=False,
+            check_out__isnull=True,
+        ).exists()
+        if not has_open_checkin:
+            return Response(
+                {"error": "You must be clocked in to start a break or work activity."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Prevent starting a second overlapping activity
+        existing_active = WorkActivityLog.objects.filter(
+            employee=employee, date=today, end_time__isnull=True
+        ).first()
+        if existing_active:
+            return Response(
+                {
+                    "error": (
+                        f"You already have an active {existing_active.category_label} "
+                        f"in progress. Please tap Resume Work first."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        valid_categories = {c[0] for c in WorkActivityLog.CATEGORY_CHOICES}
+        category = str(request.data.get('category', '')).strip().lower()
+        if category not in valid_categories:
+            return Response(
+                {"error": f"Invalid activity category. Choose one of: {', '.join(sorted(valid_categories))}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        note = str(request.data.get('note', '') or '').strip()
+        if category == 'other' and not note:
+            return Response(
+                {"error": "Please provide a brief reason/note when selecting Other."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(note) > 255:
+            note = note[:255]
+
+        act = WorkActivityLog.objects.create(
+            organization=employee.organization,
+            employee=employee,
+            date=today,
+            category=category,
+            note=note,
+            start_time=now_time,
+        )
+
+        max_daily_break = int(
+            org_settings.max_daily_break_minutes
+            if org_settings and org_settings.max_daily_break_minutes is not None
+            else 60
+        )
+        today_acts = list(
+            WorkActivityLog.objects.filter(employee=employee, date=today).select_related('employee__user')
+        )
+        summary = summarize_activities_for_day(
+            today_acts, is_today=True, now_time=now_time, max_daily_break_minutes=max_daily_break
+        )
+
+        return Response(
+            {
+                "activity": serialize_work_activity(act, is_today=True, now_time=now_time),
+                "today_break_minutes": summary["break_minutes"],
+                "today_work_activity_minutes": summary["work_activity_minutes"],
+                "is_high_break_today": summary["is_high_break"],
+                "today_activities": summary["activities"],
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class EndWorkActivityAPIView(APIView):
+    """
+    POST /api/attendance/activities/end/
+    Ends the employee's active break/activity for today and records duration_minutes.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if is_admin_user(request.user):
+            return Response(
+                {"error": "Break and activity logging is reserved for employee staff members only."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        employee = getattr(request.user, 'employee', None)
+        if not employee or not employee.organization:
+            return Response({"error": "No employee profile linked to this account."}, status=status.HTTP_400_BAD_REQUEST)
+
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+        now_time = now_np.time()
+
+        org_settings = OrganizationSettings.objects.filter(organization=employee.organization).first()
+        sync_auto_checkout_for_employee(employee, org_settings=org_settings, now_np=now_np)
+
+        active = WorkActivityLog.objects.filter(
+            employee=employee, date=today, end_time__isnull=True
+        ).order_by('-id').first()
+        if not active:
+            return Response(
+                {"error": "No active break or work activity found to end."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        active.close_at(now_time, auto_closed=False)
+
+        max_daily_break = int(
+            org_settings.max_daily_break_minutes
+            if org_settings and org_settings.max_daily_break_minutes is not None
+            else 60
+        )
+        today_acts = list(
+            WorkActivityLog.objects.filter(employee=employee, date=today).select_related('employee__user')
+        )
+        summary = summarize_activities_for_day(
+            today_acts, is_today=True, now_time=now_time, max_daily_break_minutes=max_daily_break
+        )
+
+        return Response(
+            {
+                "activity": serialize_work_activity(active, is_today=True, now_time=now_time),
+                "today_break_minutes": summary["break_minutes"],
+                "today_work_activity_minutes": summary["work_activity_minutes"],
+                "is_high_break_today": summary["is_high_break"],
+                "today_activities": summary["activities"],
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 
