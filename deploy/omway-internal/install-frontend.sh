@@ -10,6 +10,20 @@ grep -q 'ems.omwaytechnologies.com' "$SRC/main.dart.js" || { echo "install-front
 echo "== install Flutter bundle -> $WWW/app"
 rm -rf "$WWW/app.next"
 rsync -a --chown=omway:omway "$SRC/" "$WWW/app.next/"
+
+# Stamp main.dart.js content hash into flutter_bootstrap.js and index.html so
+# Cloudflare CDN and browsers always fetch the new bundle immediately after deploy.
+MAIN_HASH=$(sha256sum "$WWW/app.next/main.dart.js" | awk '{print substr($1,1,12)}')
+if [[ -f "$WWW/app.next/flutter_bootstrap.js" ]]; then
+    sed -i -E "s|\"mainJsPath\"[[:space:]]*:[[:space:]]*\"main\.dart\.js(\?v=[0-9a-f]+)?\"|\"mainJsPath\":\"main.dart.js?v=${MAIN_HASH}\"|g" \
+        "$WWW/app.next/flutter_bootstrap.js"
+    chown omway:omway "$WWW/app.next/flutter_bootstrap.js"
+fi
+sed -i -E "s|src=\"flutter_bootstrap\.js(\?v=[0-9a-f]+)?\"|src=\"flutter_bootstrap.js?v=${MAIN_HASH}\"|g" \
+    "$WWW/app.next/index.html"
+chown omway:omway "$WWW/app.next/index.html"
+echo "   cache-bust: main.dart.js?v=${MAIN_HASH}"
+
 rm -rf "$WWW/app.prev"
 [[ -d $WWW/app ]] && mv "$WWW/app" "$WWW/app.prev"
 mv "$WWW/app.next" "$WWW/app"
