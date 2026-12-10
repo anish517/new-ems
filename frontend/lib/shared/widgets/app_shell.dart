@@ -9,9 +9,32 @@ import '../../core/providers/settings_provider.dart';
 import '../../core/theme/app_theme.dart';
 import 'common_widgets.dart';
 
+class _NavColors {
+  static const home = Color(0xFF4F46E5);
+  static const notifications = Color(0xFFE11D48);
+  static const employees = Color(0xFF0D9488);
+  static const attendance = Color(0xFF10B981);
+  static const leave = Color(0xFFF97316);
+  static const tasks = Color(0xFF2563EB);
+  static const projects = Color(0xFF7C3AED);
+  static const salary = Color(0xFF16A34A);
+  static const performance = Color(0xFFD97706);
+  static const notices = Color(0xFF0284C7);
+  static const calendar = Color(0xFF0891B2);
+  static const policy = Color(0xFF6366F1);
+  static const feedback = Color(0xFFDB2777);
+  static const profile = Color(0xFF0F766E);
+  static const more = Color(0xFF4F46E5);
+}
+
 class AppShell extends ConsumerWidget {
   final Widget child;
   const AppShell({super.key, required this.child});
+
+  bool _isRouteSelected(String route, String location) {
+    if (route == '/') return location == '/';
+    return location.startsWith(route);
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -25,59 +48,107 @@ class AppShell extends ConsumerWidget {
         (user?.isPerformanceReviewerRole ?? false) && !isAdmin && !isFinance;
     final orgSettings = ref.watch(orgSettingsProvider);
 
-    final financeNav = [
-      _NavItem('/salary', Iconsax.wallet_3, 'Accounts & Payroll'),
-      _NavItem('/profile', Iconsax.user, 'Profile'),
+    final notifItem = _NavItem(
+      '/notifications',
+      Iconsax.notification,
+      'Notifications',
+      _NavColors.notifications,
+      badge: unreadCount,
+    );
+
+    final financeSections = [
+      _NavSection(null, [notifItem]),
+      const _NavSection('Finance', [
+        _NavItem('/salary', Iconsax.wallet_3, 'Accounts & Payroll',
+            _NavColors.salary),
+        _NavItem('/profile', Iconsax.user, 'Profile', _NavColors.profile),
+      ]),
     ];
 
-    final reviewerNav = [
-      _NavItem('/performance', Iconsax.star1, 'Performance'),
-      _NavItem('/profile', Iconsax.user, 'Profile'),
+    final reviewerSections = [
+      _NavSection(null, [notifItem]),
+      const _NavSection('Review', [
+        _NavItem('/performance', Iconsax.star1, 'Performance',
+            _NavColors.performance),
+        _NavItem('/profile', Iconsax.user, 'Profile', _NavColors.profile),
+      ]),
     ];
 
-    final employeeNav = [
-      _NavItem('/', Iconsax.home_2, 'Home'),
-      _NavItem('/attendance', Iconsax.clock, 'Attendance'),
-      _NavItem('/leave', Iconsax.calendar_remove, 'Leave'),
-      _NavItem('/tasks', Iconsax.task_square, 'Tasks'),
-      _NavItem('/projects', Iconsax.folder_open, 'Projects'),
-      _NavItem('/salary', Iconsax.wallet_3, 'Payslips'),
-      if (orgSettings.enableDailyPerformance)
-        _NavItem('/performance', Iconsax.star1, 'Performance'),
-      _NavItem('/noticeboard', Iconsax.message_text, 'Notices'),
-      _NavItem('/policy', Iconsax.document_text, 'Policy'),
-      _NavItem('/calendar', Iconsax.calendar, 'Calendar'),
-      _NavItem('/feedback', Iconsax.message_question, 'Feedback'),
-      _NavItem('/profile', Iconsax.user, 'Profile'),
+    final employeeSections = [
+      _NavSection(null, [
+        const _NavItem('/', Iconsax.home_2, 'Home', _NavColors.home),
+        notifItem,
+      ]),
+      const _NavSection('Workspace', [
+        _NavItem(
+            '/attendance', Iconsax.clock, 'Attendance', _NavColors.attendance),
+        _NavItem(
+            '/leave', Iconsax.calendar_remove, 'Leave', _NavColors.leave),
+        _NavItem('/tasks', Iconsax.task_square, 'Tasks', _NavColors.tasks),
+        _NavItem(
+            '/projects', Iconsax.folder_open, 'Projects', _NavColors.projects),
+      ]),
+      _NavSection('Pay & Growth', [
+        const _NavItem('/salary', Iconsax.wallet_3, 'Payslips', _NavColors.salary),
+        if (orgSettings.enableDailyPerformance)
+          const _NavItem('/performance', Iconsax.star1, 'Performance',
+              _NavColors.performance),
+      ]),
+      const _NavSection('Company', [
+        _NavItem(
+            '/noticeboard', Iconsax.message_text, 'Notices', _NavColors.notices),
+        _NavItem(
+            '/calendar', Iconsax.calendar, 'Nepali Calendar', _NavColors.calendar),
+        _NavItem(
+            '/policy', Iconsax.document_text, 'Policy', _NavColors.policy),
+        _NavItem('/feedback', Iconsax.message_question, 'Feedback',
+            _NavColors.feedback),
+        _NavItem('/profile', Iconsax.user, 'Profile', _NavColors.profile),
+      ]),
     ];
 
-    final adminNav = [
-      _NavItem('/', Iconsax.home_2, 'Dashboard'),
-      _NavItem('/employees', Iconsax.people, 'Employees'),
-      _NavItem('/attendance', Iconsax.clock, 'Attendance'),
-      _NavItem('/leave', Iconsax.calendar_remove, 'Leaves'),
-      _NavItem('/salary', Iconsax.wallet_3, 'Accounts'),
-      _NavItem('/tasks', Iconsax.task_square, 'Tasks'),
-      _NavItem('/projects', Iconsax.folder_open, 'Projects'),
-      _NavItem('/performance', Iconsax.star1, 'Performance'),
-      _NavItem('/noticeboard', Iconsax.message_text, 'Notices'),
-      _NavItem('/policy', Iconsax.document_text, 'Policy'),
-      _NavItem('/calendar', Iconsax.calendar, 'Calendar'),
-      _NavItem('/feedback', Iconsax.message_question, 'Feedback'),
-      _NavItem('/profile', Iconsax.user, 'Profile'),
+    final adminSections = [
+      _NavSection(null, [
+        const _NavItem('/', Iconsax.home_2, 'Dashboard', _NavColors.home),
+        notifItem,
+      ]),
+      const _NavSection('Workspace', [
+        _NavItem(
+            '/employees', Iconsax.people, 'Employees', _NavColors.employees),
+        _NavItem(
+            '/attendance', Iconsax.clock, 'Attendance', _NavColors.attendance),
+        _NavItem(
+            '/leave', Iconsax.calendar_remove, 'Leaves', _NavColors.leave),
+        _NavItem('/tasks', Iconsax.task_square, 'Tasks', _NavColors.tasks),
+        _NavItem(
+            '/projects', Iconsax.folder_open, 'Projects', _NavColors.projects),
+      ]),
+      const _NavSection('Pay & Growth', [
+        _NavItem('/salary', Iconsax.wallet_3, 'Accounts', _NavColors.salary),
+        _NavItem('/performance', Iconsax.star1, 'Performance',
+            _NavColors.performance),
+      ]),
+      const _NavSection('Company', [
+        _NavItem(
+            '/noticeboard', Iconsax.message_text, 'Notices', _NavColors.notices),
+        _NavItem(
+            '/calendar', Iconsax.calendar, 'Nepali Calendar', _NavColors.calendar),
+        _NavItem(
+            '/policy', Iconsax.document_text, 'Policy', _NavColors.policy),
+        _NavItem('/feedback', Iconsax.message_question, 'Feedback',
+            _NavColors.feedback),
+        _NavItem('/profile', Iconsax.user, 'Profile', _NavColors.profile),
+      ]),
     ];
 
-    final navItems = isAdmin
-        ? adminNav
+    final navSections = isAdmin
+        ? adminSections
         : isFinance
-            ? financeNav
+            ? financeSections
             : isReviewer
-                ? reviewerNav
-                : employeeNav;
-    final currentIndex = navItems.indexWhere((i) {
-      if (i.route == '/') return location == '/';
-      return location.startsWith(i.route);
-    });
+                ? reviewerSections
+                : employeeSections;
+
     final isMobile = MediaQuery.of(context).size.width < 768;
 
     Widget sidebarContent = Container(
@@ -88,12 +159,12 @@ class AppShell extends ConsumerWidget {
           children: [
             // Logo Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
               child: Row(
                 children: [
                   Image.asset(
                     'assets/images/logo.png',
-                    height: 38,
+                    height: 36,
                     fit: BoxFit.contain,
                     filterQuality: FilterQuality.high,
                     color: context.isDark ? Colors.white : null,
@@ -120,144 +191,48 @@ class AppShell extends ConsumerWidget {
               child: GlobalMonthYearPicker(),
             ),
             const SizedBox(height: 6),
+            Divider(color: context.border, height: 1, indent: 14, endIndent: 14),
 
-            // Notification Navigation Item
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-              child: InkWell(
-                onTap: () {
-                  if (isMobile) Navigator.pop(context);
-                  context.go('/notifications');
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: location == '/notifications'
-                        ? AppColors.primary.withValues(alpha: 0.12)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Badge(
-                        isLabelVisible: unreadCount > 0,
-                        backgroundColor: AppColors.primary,
-                        label: Text(
-                          unreadCount > 99 ? '99+' : '$unreadCount',
-                          style: const TextStyle(
-                              fontSize: 10, fontWeight: FontWeight.bold),
-                        ),
-                        child: Icon(
-                          Iconsax.notification,
-                          color: location == '/notifications' || unreadCount > 0
-                              ? AppColors.primary
-                              : AppColors.textSecondary,
-                          size: 19,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Text(
-                        'Notifications',
-                        style: TextStyle(
-                          color: location == '/notifications'
-                              ? AppColors.primary
-                              : AppColors.textSecondary,
-                          fontSize: 13,
-                          fontWeight: location == '/notifications'
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 4),
-            Divider(color: context.border, indent: 14, endIndent: 14),
-            const SizedBox(height: 4),
-
-            // Main Nav Items List
+            // Grouped Colored Navigation Menu
             Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                itemCount: navItems.length,
-                itemBuilder: (context, i) {
-                  final item = navItems[i];
-                  final isSelected = currentIndex == i;
-                  return Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                children: [
+                  for (final section in navSections) ...[
+                    if (section.title != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
+                        child: Text(
+                          section.title!.toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.7,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    for (final item in section.items)
+                      _DrawerNavTile(
+                        item: item,
+                        selected: _isRouteSelected(item.route, location),
                         onTap: () {
                           if (isMobile) Navigator.pop(context);
                           context.go(item.route);
                         },
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? AppColors.primary.withValues(alpha: 0.12)
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                item.icon,
-                                color: isSelected
-                                    ? AppColors.primary
-                                    : AppColors.textSecondary,
-                                size: 19,
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Text(
-                                  item.label,
-                                  style: TextStyle(
-                                    color: isSelected
-                                        ? AppColors.primary
-                                        : context.textPrimary,
-                                    fontSize: 13,
-                                    fontWeight: isSelected
-                                        ? FontWeight.w800
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                              if (isSelected)
-                                Container(
-                                  width: 5,
-                                  height: 5,
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.primary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
                       ),
-                    ),
-                  );
-                },
+                  ],
+                ],
               ),
             ),
 
-            Divider(color: context.border, indent: 14, endIndent: 14),
+            Divider(color: context.border, height: 1, indent: 14, endIndent: 14),
 
-            // User Info & Theme Footer Card
+            // User Info, Theme Toggle & Logout Footer Card
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
               child: Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                   color: context.card,
                   borderRadius: BorderRadius.circular(16),
@@ -321,12 +296,17 @@ class AppShell extends ConsumerWidget {
                     const ThemeToggleBtn(),
                     const SizedBox(width: 4),
                     IconButton(
-                      icon: const Icon(Iconsax.logout,
-                          color: AppColors.error, size: 18),
+                      icon: const _IconBadge(
+                        icon: Iconsax.logout,
+                        color: AppColors.error,
+                        size: 30,
+                        iconSize: 16,
+                      ),
                       tooltip: 'Log out',
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
                       onPressed: () async {
+                        if (isMobile) Navigator.pop(context);
                         await ref.read(authProvider.notifier).logout();
                         if (context.mounted) {
                           context.go('/login');
@@ -346,44 +326,59 @@ class AppShell extends ConsumerWidget {
     if (isMobile) {
       final primaryMobileItems = isAdmin
           ? [
-              _NavItem('/', Iconsax.home_2, 'Home'),
-              _NavItem('/employees', Iconsax.people, 'Staff'),
-              _NavItem('/attendance', Iconsax.clock, 'Attendance'),
-              _NavItem('/leave', Iconsax.calendar_remove, 'Leaves'),
-              _NavItem('/salary', Iconsax.wallet_3, 'Accounts'),
-              _NavItem('/more', Iconsax.element_plus, 'More'),
+              const _NavItem('/', Iconsax.home_2, 'Home', _NavColors.home),
+              const _NavItem(
+                  '/employees', Iconsax.people, 'Staff', _NavColors.employees),
+              const _NavItem('/attendance', Iconsax.clock, 'Attendance',
+                  _NavColors.attendance),
+              const _NavItem('/leave', Iconsax.calendar_remove, 'Leaves',
+                  _NavColors.leave),
+              const _NavItem(
+                  '/salary', Iconsax.wallet_3, 'Accounts', _NavColors.salary),
+              const _NavItem('/more', Iconsax.element_plus, 'More', _NavColors.more),
             ]
           : isFinance
               ? [
-                  _NavItem('/salary', Iconsax.wallet_3, 'Accounts'),
-                  _NavItem('/notifications', Iconsax.notification, 'Alerts'),
-                  _NavItem('/profile', Iconsax.user, 'Profile'),
+                  const _NavItem('/salary', Iconsax.wallet_3, 'Accounts',
+                      _NavColors.salary),
+                  const _NavItem('/notifications', Iconsax.notification, 'Alerts',
+                      _NavColors.notifications),
+                  const _NavItem(
+                      '/profile', Iconsax.user, 'Profile', _NavColors.profile),
                 ]
               : isReviewer
                   ? [
-                      _NavItem('/performance', Iconsax.star1, 'Performance'),
-                      _NavItem(
-                          '/notifications', Iconsax.notification, 'Alerts'),
-                      _NavItem('/profile', Iconsax.user, 'Profile'),
+                      const _NavItem('/performance', Iconsax.star1, 'Performance',
+                          _NavColors.performance),
+                      const _NavItem('/notifications', Iconsax.notification, 'Alerts',
+                          _NavColors.notifications),
+                      const _NavItem('/profile', Iconsax.user, 'Profile',
+                          _NavColors.profile),
                     ]
                   : [
-                      _NavItem('/', Iconsax.home_2, 'Home'),
-                      _NavItem('/attendance', Iconsax.clock, 'Attendance'),
-                      _NavItem('/leave', Iconsax.calendar_remove, 'Leave'),
-                      _NavItem('/tasks', Iconsax.task_square, 'Tasks'),
-                      _NavItem('/projects', Iconsax.folder_open, 'Projects'),
+                      const _NavItem('/', Iconsax.home_2, 'Home', _NavColors.home),
+                      const _NavItem('/attendance', Iconsax.clock, 'Attendance',
+                          _NavColors.attendance),
+                      const _NavItem('/leave', Iconsax.calendar_remove, 'Leave',
+                          _NavColors.leave),
+                      const _NavItem('/tasks', Iconsax.task_square, 'Tasks',
+                          _NavColors.tasks),
+                      const _NavItem('/projects', Iconsax.folder_open, 'Projects',
+                          _NavColors.projects),
                     ];
 
       final bottomIndex = primaryMobileItems.indexWhere((i) {
         if (i.route == '/more') return false;
-        if (i.route == '/') return location == '/';
-        return location.startsWith(i.route);
+        return _isRouteSelected(i.route, location);
       });
 
       return Scaffold(
         backgroundColor: context.bg,
         drawer: Drawer(
           backgroundColor: context.surface,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
+          ),
           child: sidebarContent,
         ),
         appBar: AppBar(
@@ -425,7 +420,7 @@ class AppShell extends ConsumerWidget {
             IconButton(
               icon: Badge(
                 isLabelVisible: unreadCount > 0,
-                backgroundColor: AppColors.primary,
+                backgroundColor: _NavColors.notifications,
                 label: Text(
                   unreadCount > 99 ? '99+' : '$unreadCount',
                   style: const TextStyle(
@@ -434,7 +429,7 @@ class AppShell extends ConsumerWidget {
                 child: Icon(
                   Iconsax.notification,
                   color: location == '/notifications' || unreadCount > 0
-                      ? AppColors.primary
+                      ? _NavColors.notifications
                       : AppColors.textSecondary,
                   size: 20,
                 ),
@@ -474,7 +469,7 @@ class AppShell extends ConsumerWidget {
                       onTap: () {
                         if (isMore) {
                           _showMoreNavigationSheet(
-                              context, navItems, currentIndex, ref);
+                              context, navSections, location, ref);
                         } else {
                           context.go(item.route);
                         }
@@ -482,14 +477,25 @@ class AppShell extends ConsumerWidget {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            item.icon,
-                            size: 20,
-                            color: selected
-                                ? AppColors.primary
-                                : AppColors.textSecondary,
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? item.color.withValues(
+                                      alpha: context.isDark ? 0.22 : 0.12)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              item.icon,
+                              size: 20,
+                              color: selected
+                                  ? item.color
+                                  : AppColors.textSecondary,
+                            ),
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 2),
                             child: FittedBox(
@@ -503,7 +509,7 @@ class AppShell extends ConsumerWidget {
                                       ? FontWeight.w800
                                       : FontWeight.w500,
                                   color: selected
-                                      ? AppColors.primary
+                                      ? item.color
                                       : AppColors.textSecondary,
                                 ),
                               ),
@@ -527,7 +533,7 @@ class AppShell extends ConsumerWidget {
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(width: 260, child: sidebarContent),
+          SizedBox(width: 268, child: sidebarContent),
           Container(width: 1, color: context.border),
           Expanded(
             child: child,
@@ -539,12 +545,10 @@ class AppShell extends ConsumerWidget {
 
   void _showMoreNavigationSheet(
     BuildContext context,
-    List<_NavItem> navItems,
-    int currentIndex,
+    List<_NavSection> navSections,
+    String location,
     WidgetRef ref,
   ) {
-    final unreadCount = ref.read(unreadCountProvider);
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -554,104 +558,92 @@ class AppShell extends ConsumerWidget {
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: context.border,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'All Modules & Navigation',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: ctx.textPrimary,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.82,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: context.border,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    const ThemeToggleBtn(),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                const GlobalMonthYearPicker(),
-                const SizedBox(height: 12),
-                ListTile(
-                  leading: Badge(
-                    isLabelVisible: unreadCount > 0,
-                    backgroundColor: AppColors.primary,
-                    label: Text(unreadCount.toString(),
-                        style: const TextStyle(fontSize: 10)),
-                    child: const Icon(Iconsax.notification,
-                        color: AppColors.primary),
                   ),
-                  title: const Text('Notifications',
-                      style: TextStyle(fontWeight: FontWeight.w700)),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    context.go('/notifications');
-                  },
-                ),
-                Divider(color: ctx.border),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: navItems.length,
-                    itemBuilder: (ctx, i) {
-                      final item = navItems[i];
-                      final isSelected = currentIndex == i;
-
-                      return ListTile(
-                        leading: Icon(
-                          item.icon,
-                          color: isSelected
-                              ? AppColors.primary
-                              : AppColors.textSecondary,
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'All Modules & Navigation',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: ctx.textPrimary,
                         ),
-                        title: Text(
-                          item.label,
-                          style: TextStyle(
-                            fontWeight:
-                                isSelected ? FontWeight.w800 : FontWeight.w600,
-                            color: isSelected
-                                ? AppColors.primary
-                                : ctx.textPrimary,
-                          ),
-                        ),
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          context.go(item.route);
-                        },
-                      );
+                      ),
+                      const ThemeToggleBtn(),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const GlobalMonthYearPicker(),
+                  const SizedBox(height: 10),
+                  Divider(color: ctx.border, height: 1),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      children: [
+                        for (final section in navSections) ...[
+                          if (section.title != null)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
+                              child: Text(
+                                section.title!.toUpperCase(),
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.7,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          for (final item in section.items)
+                            _DrawerNavTile(
+                              item: item,
+                              selected: _isRouteSelected(item.route, location),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                context.go(item.route);
+                              },
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Divider(color: ctx.border, height: 1),
+                  const SizedBox(height: 6),
+                  _DrawerNavTile(
+                    item: const _NavItem(
+                        '/login', Iconsax.logout, 'Log Out', AppColors.error),
+                    danger: true,
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      await ref.read(authProvider.notifier).logout();
+                      if (context.mounted) {
+                        context.go('/login');
+                      }
                     },
                   ),
-                ),
-                Divider(color: ctx.border),
-                ListTile(
-                  leading: const Icon(Iconsax.logout, color: AppColors.error),
-                  title: const Text('Log Out',
-                      style: TextStyle(
-                          color: AppColors.error, fontWeight: FontWeight.bold)),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await ref.read(authProvider.notifier).logout();
-                    if (context.mounted) {
-                      context.go('/login');
-                    }
-                  },
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -664,5 +656,146 @@ class _NavItem {
   final String route;
   final IconData icon;
   final String label;
-  _NavItem(this.route, this.icon, this.label);
+  final Color color;
+  final int badge;
+
+  const _NavItem(
+    this.route,
+    this.icon,
+    this.label,
+    this.color, {
+    this.badge = 0,
+  });
+}
+
+class _NavSection {
+  final String? title;
+  final List<_NavItem> items;
+  const _NavSection(this.title, this.items);
+}
+
+class _IconBadge extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final double size;
+  final double iconSize;
+  final bool selected;
+
+  const _IconBadge({
+    required this.icon,
+    required this.color,
+    this.size = 32,
+    this.iconSize = 17,
+    this.selected = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    final bgAlpha = selected
+        ? (isDark ? 0.28 : 0.18)
+        : (isDark ? 0.18 : 0.11);
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: bgAlpha),
+        borderRadius: BorderRadius.circular(10),
+        border: selected
+            ? Border.all(color: color.withValues(alpha: 0.35), width: 1)
+            : null,
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, color: color, size: iconSize),
+    );
+  }
+}
+
+class _DrawerNavTile extends StatelessWidget {
+  final _NavItem item;
+  final bool selected;
+  final bool danger;
+  final VoidCallback onTap;
+
+  const _DrawerNavTile({
+    required this.item,
+    this.selected = false,
+    this.danger = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDark;
+    final radius = BorderRadius.circular(12);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: selected
+            ? item.color.withValues(alpha: isDark ? 0.18 : 0.10)
+            : Colors.transparent,
+        borderRadius: radius,
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              children: [
+                _IconBadge(
+                  icon: item.icon,
+                  color: item.color,
+                  selected: selected,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    item.label,
+                    style: TextStyle(
+                      color: (selected || danger)
+                          ? item.color
+                          : context.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: (selected || danger)
+                          ? FontWeight.w800
+                          : FontWeight.w600,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (item.badge > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: item.color,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      item.badge > 99 ? '99+' : '${item.badge}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  )
+                else if (selected)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: item.color,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
