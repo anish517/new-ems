@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:ems_app/core/services/api_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/models/user_model.dart';
@@ -35,21 +36,47 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(isLoading: true);
     try {
       if (await _authService.isLoggedIn()) {
-        final user = await _authService.fetchMe();
-        state = AuthState(user: user);
-        FirebaseNotificationService().registerDeviceToken();
+        try {
+          final user = await _authService.fetchMe();
+          state = AuthState(user: user);
+          FirebaseNotificationService().registerDeviceToken();
+        } on DioException catch (e) {
+          final code = e.response?.statusCode;
+          // On temporary offline/network errors, keep user signed in via cached profile
+          if (code != 401 && code != 403) {
+            final cached = await _authService.getCachedUser();
+            if (cached != null) {
+              state = AuthState(user: cached);
+              return;
+            }
+          }
+          state = const AuthState();
+        }
       } else {
         state = const AuthState();
       }
     } catch (_) {
-      state = const AuthState();
+      final cached = await _authService.getCachedUser();
+      if (cached != null && await _authService.isLoggedIn()) {
+        state = AuthState(user: cached);
+      } else {
+        state = const AuthState();
+      }
     }
   }
 
-  Future<bool> login(String email, String password) async {
+  Future<bool> login(
+    String email,
+    String password, {
+    bool rememberMe = true,
+  }) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      final user = await _authService.login(email, password);
+      final user = await _authService.login(
+        email,
+        password,
+        rememberMe: rememberMe,
+      );
       state = AuthState(user: user);
       // Reset notification badge and re-fetch for the newly logged-in user
       _ref.read(unreadCountProvider.notifier).state = 0;

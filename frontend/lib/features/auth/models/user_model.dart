@@ -63,6 +63,26 @@ class UserProfile {
         isFinance: json['is_finance'] as bool? ?? false,
       );
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'email': email,
+        'first_name': firstName,
+        'last_name': lastName,
+        'full_name': fullName,
+        'profile_picture': profilePicture,
+        'is_staff': isStaff,
+        'is_superuser': isSuperuser,
+        'role': role,
+        'employee_id': employeeId,
+        'organization_id': organizationId,
+        'has_approved_policy': hasApprovedPolicy,
+        'employee_type': employeeType,
+        'is_in_provision': isInProvision,
+        'is_performance_reviewer': isPerformanceReviewer,
+        'performance_category_ids': performanceCategoryIds,
+        'is_finance': isFinance,
+      };
+
   bool get isOrgAdmin => role == 'org_admin' || role == 'admin';
   bool get isSuperAdmin => role == 'super_admin' || isSuperuser;
   bool get isHr => role == 'hr';

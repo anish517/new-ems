@@ -40,6 +40,9 @@ class AppConstants {
   static const String accessTokenKey = 'access_token';
   static const String refreshTokenKey = 'refresh_token';
   static const String userDataKey = 'user_data';
+  static const String rememberMeKey = 'remember_me';
+  static const String savedEmailKey = 'saved_email';
+  static const String savedPasswordKey = 'saved_password';
 
   // ─── Roles ─────────────────────────────────────────────────────────────────
   static const String roleSuperAdmin = 'super_admin';

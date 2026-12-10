@@ -21,8 +21,9 @@ dependencies:
   # Navigation
   go_router: ^13.2.0
 
-  # Secure Storage
+  # Secure Storage & Biometrics
   flutter_secure_storage: ^9.0.0
+  local_auth: ^2.3.0
 
   # Location / GPS
   geolocator: ^12.0.0

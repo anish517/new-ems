@@ -32,12 +32,21 @@ class SessionService {
   }
 
   /// Evaluates current session validity against user role, inactivity duration,
-  /// and work-shift schedule.
-  void evaluateSession() {
+  /// and work-shift schedule. Skips forced inactivity logout when the user
+  /// opted into "Remember me & keep me signed in".
+  Future<void> evaluateSession() async {
     if (_isExpiring) return;
 
     final authState = _ref.read(authProvider);
     if (!authState.isAuthenticated || authState.user == null) {
+      return;
+    }
+
+    // If user enabled "Remember me / Keep me signed in", stay logged in across
+    // inactivity periods using the 30-day JWT refresh session instead of forcing re-login.
+    final keepSignedIn =
+        await _ref.read(authServiceProvider).isRememberMeEnabled();
+    if (keepSignedIn) {
       return;
     }
 

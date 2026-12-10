@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:iconsax/iconsax.dart';
 import '../providers/auth_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/api_service.dart';
+import '../../../core/services/biometric_service.dart';
 import '../../../core/providers/session_provider.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -19,6 +21,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   final _passwordController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   bool _obscurePassword = true;
+  bool _rememberMe = true;
+  bool _biometricAvailable = false;
+  bool _biometricAuthenticating = false;
+  String _biometricLabel = 'Fingerprint / Face ID';
+  String _savedEmail = '';
+  String _savedPassword = '';
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
@@ -42,6 +50,76 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       curve: Curves.easeOutCubic,
     ));
     _animController.forward();
+    _loadSavedCredentials();
+  }
+
+  Future<void> _loadSavedCredentials() async {
+    final saved =
+        await ref.read(authServiceProvider).loadRememberedCredentials();
+    final bioAvail = await BiometricService().isAvailable();
+    final bioLabel =
+        bioAvail ? await BiometricService().getBiometricLabel() : 'Biometrics';
+    if (!mounted) return;
+    setState(() {
+      _rememberMe = saved.rememberMe;
+      _biometricAvailable = bioAvail;
+      _biometricLabel = bioLabel;
+      if (saved.rememberMe) {
+        _savedEmail = saved.email;
+        _savedPassword = saved.password;
+        if (saved.email.isNotEmpty) _emailController.text = saved.email;
+        if (saved.password.isNotEmpty) {
+          _passwordController.text = saved.password;
+        }
+      } else {
+        _savedEmail = '';
+        _savedPassword = '';
+      }
+    });
+  }
+
+  Future<void> _loginWithBiometrics() async {
+    if (_biometricAuthenticating || ref.read(authProvider).isLoading) return;
+    if (_savedEmail.isEmpty || _savedPassword.isEmpty) return;
+
+    ref.read(sessionExpiredMessageProvider.notifier).state = null;
+    setState(() => _biometricAuthenticating = true);
+    try {
+      final verified = await BiometricService().authenticate(
+        reason: 'Sign in as $_savedEmail',
+      );
+      if (!verified || !mounted) return;
+
+      final success = await ref.read(authProvider.notifier).login(
+            _savedEmail,
+            _savedPassword,
+            rememberMe: true,
+          );
+      if (!success && mounted) {
+        final error = ref.read(authProvider).error;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Iconsax.warning_2, color: Colors.white, size: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                      error ?? 'Sign in failed. Please check your credentials.'),
+                ),
+              ],
+            ),
+            backgroundColor: AppColors.error,
+            behavior: SnackBarBehavior.floating,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            margin: const EdgeInsets.all(20),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _biometricAuthenticating = false);
+    }
   }
 
   @override
@@ -59,7 +137,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     final success = await ref.read(authProvider.notifier).login(
           _emailController.text.trim().toLowerCase(),
           _passwordController.text.trim(),
+          rememberMe: _rememberMe,
         );
+    if (success) {
+      TextInput.finishAutofillContext(shouldSave: _rememberMe);
+      return;
+    }
     if (!success && mounted) {
       final error = ref.read(authProvider).error;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -223,9 +306,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   // Core Auth Form Fields
   // ─────────────────────────────────────────────────────────────────────────────
   Widget _buildFormContent(BuildContext context, AuthState authState) {
-    return Form(
-      key: _formKey,
-      child: Column(
+    return AutofillGroup(
+      child: Form(
+        key: _formKey,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -328,9 +412,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           TextFormField(
             controller: _emailController,
             keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.email, AutofillHints.username],
             textCapitalization: TextCapitalization.none,
             autocorrect: false,
-            enableSuggestions: false,
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w500,
@@ -379,6 +464,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           TextFormField(
             controller: _passwordController,
             obscureText: _obscurePassword,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.password],
+            onFieldSubmitted: (_) {
+              if (!authState.isLoading) _login();
+            },
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w500,
@@ -405,7 +495,45 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                 ? 'Password must be at least 6 characters'
                 : null,
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 12),
+
+          // Remember Me & Keep Signed In Row
+          InkWell(
+            onTap: () => setState(() => _rememberMe = !_rememberMe),
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: Checkbox(
+                      value: _rememberMe,
+                      activeColor: AppColors.primary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      onChanged: (v) =>
+                          setState(() => _rememberMe = v ?? true),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Remember me & keep me signed in',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
 
           // Sign In CTA Button
           Container(
@@ -462,7 +590,70 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                     ),
             ),
           ),
+          if (_biometricAvailable &&
+              _savedEmail.isNotEmpty &&
+              _savedPassword.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(child: Divider(color: context.border)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    'or',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: context.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(child: Divider(color: context.border)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: (authState.isLoading || _biometricAuthenticating)
+                    ? null
+                    : _loginWithBiometrics,
+                icon: _biometricAuthenticating
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primary,
+                        ),
+                      )
+                    : const Icon(
+                        Iconsax.finger_scan,
+                        size: 20,
+                        color: AppColors.primary,
+                      ),
+                label: Text(
+                  'Sign in with $_biometricLabel',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primary,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(
+                    color: AppColors.primary.withValues(alpha: 0.45),
+                    width: 1.3,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
+      ),
       ),
     );
   }

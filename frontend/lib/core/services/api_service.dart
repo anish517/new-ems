@@ -9,6 +9,7 @@ class ApiService {
 
   late final Dio _dio;
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  Future<bool>? _refreshFuture;
 
   static int? globalNepaliYear;
   static int? globalNepaliMonth;
@@ -30,13 +31,14 @@ class ApiService {
         return handler.next(options);
       },
       onError: (error, handler) async {
-        if (error.response?.statusCode == 401) {
-          // Try to refresh token
+        final alreadyRetried = error.requestOptions.extra['_retried'] == true;
+        if (error.response?.statusCode == 401 && !alreadyRetried) {
+          // Coalesce concurrent refresh requests into a single network call
           final refreshed = await _refreshToken();
           if (refreshed) {
-            // Retry the failed request
             final token = await _storage.read(key: AppConstants.accessTokenKey);
             error.requestOptions.headers['Authorization'] = 'Bearer $token';
+            error.requestOptions.extra['_retried'] = true;
             try {
               final response = await _dio.fetch(error.requestOptions);
               return handler.resolve(response);
@@ -50,28 +52,60 @@ class ApiService {
     ));
   }
 
-  Future<bool> _refreshToken() async {
+  Future<bool> _refreshToken() {
+    if (_refreshFuture != null) return _refreshFuture!;
+    _refreshFuture = _doRefreshToken().whenComplete(() {
+      _refreshFuture = null;
+    });
+    return _refreshFuture!;
+  }
+
+  Future<bool> _doRefreshToken() async {
     try {
       final refreshToken = await _storage.read(key: AppConstants.refreshTokenKey);
-      if (refreshToken == null) return false;
+      if (refreshToken == null || refreshToken.isEmpty) return false;
 
-      final response = await Dio().post(
+      final response = await Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+      )).post(
         '${AppConstants.baseUrl}${AppConstants.tokenRefreshEndpoint}',
         data: {'refresh': refreshToken},
       );
+      final newAccess = response.data['access']?.toString();
+      if (newAccess == null || newAccess.isEmpty) return false;
+
       await _storage.write(
         key: AppConstants.accessTokenKey,
-        value: response.data['access'],
+        value: newAccess,
       );
+      // Persist rotated refresh token (backend has ROTATE_REFRESH_TOKENS: True)
+      final newRefresh = response.data['refresh']?.toString();
+      if (newRefresh != null && newRefresh.isNotEmpty) {
+        await _storage.write(
+          key: AppConstants.refreshTokenKey,
+          value: newRefresh,
+        );
+      }
       return true;
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      // Only clear stored session when refresh token is explicitly rejected (401/403),
+      // never on temporary offline/network errors.
+      if (code == 401 || code == 403) {
+        await logout();
+      }
+      return false;
     } catch (_) {
-      await logout();
       return false;
     }
   }
 
   Future<void> logout() async {
-    await _storage.deleteAll();
+    // Only clear active auth session tokens — preserve Remember Me credentials.
+    await _storage.delete(key: AppConstants.accessTokenKey);
+    await _storage.delete(key: AppConstants.refreshTokenKey);
+    await _storage.delete(key: AppConstants.userDataKey);
   }
 
   /// Returns the current access token from secure storage.
