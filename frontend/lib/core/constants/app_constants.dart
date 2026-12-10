@@ -43,6 +43,9 @@ class AppConstants {
   static const String rememberMeKey = 'remember_me';
   static const String savedEmailKey = 'saved_email';
   static const String savedPasswordKey = 'saved_password';
+  static const String biometricEnabledKey = 'biometric_enabled';
+  static const String biometricEmailKey = 'biometric_email';
+  static const String biometricPasswordKey = 'biometric_password';
 
   // ─── Roles ─────────────────────────────────────────────────────────────────
   static const String roleSuperAdmin = 'super_admin';

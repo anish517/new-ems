@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:image_picker/image_picker.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/api_service.dart';
+import '../../../core/services/biometric_service.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../auth/providers/auth_provider.dart';
 
@@ -20,6 +21,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _isUploading = false;
   Map<String, dynamic>? _employeeDetails;
   List<dynamic> _myChangeRequests = [];
+  bool _biometricAvailable = false;
+  bool _biometricEnabled = false;
+  String _biometricLabel = 'Fingerprint / Face ID';
 
   @override
   void initState() {
@@ -30,6 +34,210 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Future<void> _loadAllProfileData() async {
     _loadChangeRequests();
     _loadEmployeeDetails();
+    _loadBiometricStatus();
+  }
+
+  Future<void> _loadBiometricStatus() async {
+    final avail = await BiometricService().isAvailable();
+    if (!avail) {
+      if (mounted) setState(() => _biometricAvailable = false);
+      return;
+    }
+    final label = await BiometricService().getBiometricLabel();
+    final creds = await ref.read(authServiceProvider).loadBiometricCredentials();
+    final userEmail = ref.read(currentUserProvider)?.email.toLowerCase() ?? '';
+    final isEnabled = creds.hasCredentials &&
+        (userEmail.isEmpty || creds.email.toLowerCase() == userEmail);
+    if (mounted) {
+      setState(() {
+        _biometricAvailable = true;
+        _biometricLabel = label;
+        _biometricEnabled = isEnabled;
+      });
+    }
+  }
+
+  Future<void> _toggleBiometricLogin(bool enable) async {
+    final authSvc = ref.read(authServiceProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    if (!enable) {
+      await authSvc.clearBiometricCredentials();
+      if (mounted) {
+        setState(() => _biometricEnabled = false);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('$_biometricLabel login disabled on this device.'),
+            behavior: SnackBarBehavior.floating,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        );
+      }
+      return;
+    }
+
+    final user = ref.read(currentUserProvider);
+    if (user == null || user.email.isEmpty) return;
+
+    final pwdCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    bool obscure = true;
+    bool verifying = false;
+    String? inlineError;
+
+    final enabled = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Iconsax.finger_scan,
+                    color: AppColors.primary, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text('Enable $_biometricLabel',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 16)),
+              ),
+            ],
+          ),
+          content: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Enter your current password once to securely link ${user.email} to $_biometricLabel on this device.',
+                  style: const TextStyle(
+                      fontSize: 12.5, color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: pwdCtrl,
+                  obscureText: obscure,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: 'Account Password',
+                    prefixIcon: const Icon(Iconsax.lock, size: 18),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                          obscure ? Iconsax.eye_slash : Iconsax.eye, size: 18),
+                      onPressed: () =>
+                          setModalState(() => obscure = !obscure),
+                    ),
+                  ),
+                  validator: (v) => (v == null || v.isEmpty)
+                      ? 'Password is required'
+                      : null,
+                ),
+                if (inlineError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    inlineError!,
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.error,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: verifying ? null : () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: verifying
+                  ? null
+                  : () async {
+                      if (!formKey.currentState!.validate()) return;
+                      setModalState(() {
+                        verifying = true;
+                        inlineError = null;
+                      });
+                      try {
+                        await ApiService().post(AppConstants.tokenEndpoint, data: {
+                          'email': user.email.trim().toLowerCase(),
+                          'password': pwdCtrl.text.trim(),
+                        });
+                        final ok = await BiometricService().authenticate(
+                          reason: 'Verify $_biometricLabel for ${user.email}',
+                        );
+                        if (!ok) {
+                          if (ctx.mounted) {
+                            setModalState(() {
+                              verifying = false;
+                              inlineError = 'Biometric verification canceled.';
+                            });
+                          }
+                          return;
+                        }
+                        await authSvc.saveBiometricCredentials(
+                          enabled: true,
+                          email: user.email.trim().toLowerCase(),
+                          password: pwdCtrl.text.trim(),
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (_) {
+                        if (ctx.mounted) {
+                          setModalState(() {
+                            verifying = false;
+                            inlineError = 'Incorrect password. Please try again.';
+                          });
+                        }
+                      }
+                    },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: verifying
+                  ? const SizedBox(
+                      height: 16,
+                      width: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Verify & Enable'),
+            ),
+          ],
+        ),
+      ),
+    );
+    pwdCtrl.dispose();
+
+    if (enabled == true && mounted) {
+      setState(() => _biometricEnabled = true);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Iconsax.verify, color: Colors.white, size: 18),
+              const SizedBox(width: 10),
+              Text('$_biometricLabel login enabled!'),
+            ],
+          ),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+    }
   }
 
   Future<void> _loadEmployeeDetails() async {
@@ -1525,6 +1733,65 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         const SizedBox(height: 24),
                       ],
 
+                      if (_biometricAvailable) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(18),
+                          decoration: BoxDecoration(
+                            color: context.surface,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: context.border, width: 1),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0F766E)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(Iconsax.finger_scan,
+                                    color: Color(0xFF0F766E), size: 20),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '$_biometricLabel Login',
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: context.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _biometricEnabled
+                                          ? 'Sign in with $_biometricLabel without typing email or password'
+                                          : 'Enable quick one-tap sign in on this device',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Switch(
+                                value: _biometricEnabled,
+                                activeThumbColor: const Color(0xFF0F766E),
+                                onChanged: _toggleBiometricLogin,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+
                       // ── Account Actions (Logout) ─────────────────────────────────
                       Material(
                         color: Colors.transparent,
@@ -2024,14 +2291,15 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
 }
 
 // ─── Change Password Modal ────────────────────────────────────────────────────
-class _ChangePasswordSheet extends StatefulWidget {
+class _ChangePasswordSheet extends ConsumerStatefulWidget {
   const _ChangePasswordSheet();
 
   @override
-  State<_ChangePasswordSheet> createState() => _ChangePasswordSheetState();
+  ConsumerState<_ChangePasswordSheet> createState() =>
+      _ChangePasswordSheetState();
 }
 
-class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
+class _ChangePasswordSheetState extends ConsumerState<_ChangePasswordSheet> {
   final _formKey = GlobalKey<FormState>();
   String _oldPwd = '', _newPwd = '', _confirmPwd = '';
   bool _isLoading = false;
@@ -2064,6 +2332,12 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
         '/api/auth/change-password/',
         data: {'old_password': _oldPwd, 'new_password': _newPwd},
       );
+      final userEmail = ref.read(currentUserProvider)?.email;
+      if (userEmail != null && userEmail.isNotEmpty) {
+        await ref
+            .read(authServiceProvider)
+            .updateBiometricPasswordIfMatching(userEmail, _newPwd);
+      }
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(

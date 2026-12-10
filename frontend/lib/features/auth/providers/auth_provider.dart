@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/models/user_model.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/services/firebase_notification_service.dart';
+import '../../../core/providers/session_provider.dart';
 import '../../notifications/providers/notification_provider.dart';
 
 // Auth state
@@ -69,6 +70,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String email,
     String password, {
     bool rememberMe = true,
+    bool? enableBiometric,
   }) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
@@ -76,7 +78,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
         email,
         password,
         rememberMe: rememberMe,
+        enableBiometric: enableBiometric,
       );
+      _ref.read(manualLogoutProvider.notifier).state = false;
       state = AuthState(user: user);
       // Reset notification badge and re-fetch for the newly logged-in user
       _ref.read(unreadCountProvider.notifier).state = 0;
@@ -97,7 +101,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool manual = true}) async {
+    _ref.read(manualLogoutProvider.notifier).state = manual;
     // Unregister FCM token BEFORE clearing auth tokens (needs auth header)
     await FirebaseNotificationService().unregisterDeviceToken();
     await _authService.logout();

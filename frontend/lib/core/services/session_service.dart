@@ -110,7 +110,7 @@ class SessionService {
 
     try {
       _ref.read(sessionExpiredMessageProvider.notifier).state = reason;
-      await _ref.read(authProvider.notifier).logout();
+      await _ref.read(authProvider.notifier).logout(manual: false);
     } finally {
       _isExpiring = false;
       _lastActivityTime = DateTime.now();

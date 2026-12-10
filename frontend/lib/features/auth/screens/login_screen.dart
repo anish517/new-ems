@@ -23,10 +23,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   bool _obscurePassword = true;
   bool _rememberMe = true;
   bool _biometricAvailable = false;
+  bool _enableBiometric = true;
   bool _biometricAuthenticating = false;
+  bool _didAutoPromptBiometric = false;
   String _biometricLabel = 'Fingerprint / Face ID';
-  String _savedEmail = '';
-  String _savedPassword = '';
+  String _bioEmail = '';
+  String _bioPassword = '';
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
@@ -54,46 +56,73 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   }
 
   Future<void> _loadSavedCredentials() async {
-    final saved =
-        await ref.read(authServiceProvider).loadRememberedCredentials();
+    final authSvc = ref.read(authServiceProvider);
+    final saved = await authSvc.loadRememberedCredentials();
     final bioAvail = await BiometricService().isAvailable();
     final bioLabel =
         bioAvail ? await BiometricService().getBiometricLabel() : 'Biometrics';
+    final bioCreds = bioAvail ? await authSvc.loadBiometricCredentials() : null;
     if (!mounted) return;
+
+    final hasBio = bioAvail && (bioCreds?.hasCredentials ?? false);
+    final hintEmail = hasBio
+        ? bioCreds!.email
+        : (saved.rememberMe && saved.email.isNotEmpty ? saved.email : '');
+
     setState(() {
       _rememberMe = saved.rememberMe;
       _biometricAvailable = bioAvail;
       _biometricLabel = bioLabel;
-      if (saved.rememberMe) {
-        _savedEmail = saved.email;
-        _savedPassword = saved.password;
-        if (saved.email.isNotEmpty) _emailController.text = saved.email;
-        if (saved.password.isNotEmpty) {
-          _passwordController.text = saved.password;
-        }
-      } else {
-        _savedEmail = '';
-        _savedPassword = '';
+      _enableBiometric = bioCreds?.enabled ?? true;
+      _bioEmail = hasBio ? bioCreds!.email : '';
+      _bioPassword = hasBio ? bioCreds!.password : '';
+      if (hintEmail.isNotEmpty && _emailController.text.isEmpty) {
+        _emailController.text = hintEmail;
       }
+      // Never pre-fill plaintext password on login screen when biometrics are active.
+      if (hasBio) {
+        _passwordController.clear();
+      }
+    });
+
+    final manualLogout = ref.read(manualLogoutProvider);
+    if (hasBio && !manualLogout && !_didAutoPromptBiometric) {
+      _didAutoPromptBiometric = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loginWithBiometrics();
+      });
+    }
+  }
+
+  Future<void> _switchBiometricAccount() async {
+    await ref.read(authServiceProvider).clearBiometricCredentials();
+    if (!mounted) return;
+    setState(() {
+      _bioEmail = '';
+      _bioPassword = '';
+      _enableBiometric = true;
+      _emailController.clear();
+      _passwordController.clear();
     });
   }
 
   Future<void> _loginWithBiometrics() async {
     if (_biometricAuthenticating || ref.read(authProvider).isLoading) return;
-    if (_savedEmail.isEmpty || _savedPassword.isEmpty) return;
+    if (_bioEmail.isEmpty || _bioPassword.isEmpty) return;
 
     ref.read(sessionExpiredMessageProvider.notifier).state = null;
     setState(() => _biometricAuthenticating = true);
     try {
       final verified = await BiometricService().authenticate(
-        reason: 'Sign in as $_savedEmail',
+        reason: 'Sign in as $_bioEmail',
       );
       if (!verified || !mounted) return;
 
       final success = await ref.read(authProvider.notifier).login(
-            _savedEmail,
-            _savedPassword,
-            rememberMe: true,
+            _bioEmail,
+            _bioPassword,
+            rememberMe: _rememberMe,
+            enableBiometric: true,
           );
       if (!success && mounted) {
         final error = ref.read(authProvider).error;
@@ -138,6 +167,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           _emailController.text.trim().toLowerCase(),
           _passwordController.text.trim(),
           rememberMe: _rememberMe,
+          enableBiometric: _biometricAvailable ? _enableBiometric : null,
         );
     if (success) {
       TextInput.finishAutofillContext(shouldSave: _rememberMe);
@@ -497,7 +527,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           ),
           const SizedBox(height: 12),
 
-          // Remember Me & Keep Signed In Row
+          // Keep Signed In Toggle Row
           InkWell(
             onTap: () => setState(() => _rememberMe = !_rememberMe),
             borderRadius: BorderRadius.circular(10),
@@ -521,7 +551,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Remember me & keep me signed in',
+                      'Keep me signed in',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -533,6 +563,43 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
               ),
             ),
           ),
+          if (_biometricAvailable)
+            InkWell(
+              onTap: () =>
+                  setState(() => _enableBiometric = !_enableBiometric),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: Checkbox(
+                        value: _enableBiometric,
+                        activeColor: AppColors.primary,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        onChanged: (v) =>
+                            setState(() => _enableBiometric = v ?? true),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Enable $_biometricLabel login on this device',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           const SizedBox(height: 20),
 
           // Sign In CTA Button
@@ -591,8 +658,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
             ),
           ),
           if (_biometricAvailable &&
-              _savedEmail.isNotEmpty &&
-              _savedPassword.isNotEmpty) ...[
+              _bioEmail.isNotEmpty &&
+              _bioPassword.isNotEmpty) ...[
             const SizedBox(height: 14),
             Row(
               children: [
@@ -650,6 +717,38 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                   ),
                 ),
               ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: Text(
+                    'Saved: $_bioEmail',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: context.textSecondary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: _switchBiometricAccount,
+                  borderRadius: BorderRadius.circular(6),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Text(
+                      'Switch account',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ],
