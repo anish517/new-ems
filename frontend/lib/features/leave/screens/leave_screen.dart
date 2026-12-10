@@ -817,12 +817,16 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color:
-                              const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                          color: const Color(0xFFF97316)
+                              .withValues(alpha: isDark ? 0.2 : 0.12),
                           borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFFF97316)
+                                .withValues(alpha: 0.22),
+                          ),
                         ),
                         child: const Icon(Iconsax.calendar_remove,
-                            color: Color(0xFFF59E0B), size: 24),
+                            color: Color(0xFFF97316), size: 24),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -847,7 +851,7 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 7, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFF59E0B)
+                                    color: const Color(0xFFF97316)
                                         .withValues(alpha: 0.12),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
@@ -856,7 +860,7 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                                     style: const TextStyle(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w700,
-                                      color: Color(0xFFF59E0B),
+                                      color: Color(0xFFF97316),
                                     ),
                                   ),
                                 ),
@@ -991,7 +995,7 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                           isAdmin ? 'Total' : 'Total Applications',
                           '$totalRequests',
                           Iconsax.calendar_tick,
-                          AppColors.primary,
+                          const Color(0xFF2563EB),
                           isNarrow,
                         ),
                       ),
@@ -1010,7 +1014,7 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                         child: _buildKpiCard(
                           'Approved',
                           '$approvedCount',
-                          Iconsax.tick_circle,
+                          Iconsax.verify,
                           AppColors.success,
                           isNarrow,
                         ),
@@ -1022,7 +1026,7 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                             'Paid Left',
                             '${myPaidRemaining.toStringAsFixed(1)}d',
                             Iconsax.wallet_3,
-                            const Color(0xFF6366F1),
+                            const Color(0xFF16A34A),
                             isNarrow,
                           ),
                         ),
@@ -1060,7 +1064,13 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Iconsax.document_text, size: 16),
+                          Icon(
+                            Iconsax.document_text,
+                            size: 16,
+                            color: _tabs.index == 0
+                                ? Colors.white
+                                : const Color(0xFF2563EB),
+                          ),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
@@ -1077,7 +1087,13 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Iconsax.tick_circle, size: 16),
+                            Icon(
+                              Iconsax.verify,
+                              size: 16,
+                              color: _tabs.index == 1
+                                  ? Colors.white
+                                  : const Color(0xFFF59E0B),
+                            ),
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
@@ -1093,7 +1109,13 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Iconsax.chart_2, size: 16),
+                          Icon(
+                            Iconsax.chart_2,
+                            size: 16,
+                            color: _tabs.index == (isAdmin ? 2 : 1)
+                                ? Colors.white
+                                : const Color(0xFF16A34A),
+                          ),
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
@@ -1180,14 +1202,14 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    _buildStatusFilterChip(
-                        'all', 'All Statuses', AppColors.primary),
-                    _buildStatusFilterChip(
-                        'pending', '⏳ Pending', const Color(0xFFF59E0B)),
-                    _buildStatusFilterChip(
-                        'approved', '✅ Approved', AppColors.success),
-                    _buildStatusFilterChip(
-                        'rejected', '❌ Rejected', AppColors.error),
+                    _buildStatusFilterChip('all', 'All Statuses',
+                        AppColors.primary, Iconsax.category),
+                    _buildStatusFilterChip('pending', 'Pending',
+                        const Color(0xFFF59E0B), Iconsax.timer_1),
+                    _buildStatusFilterChip('approved', 'Approved',
+                        AppColors.success, Iconsax.verify),
+                    _buildStatusFilterChip('rejected', 'Rejected',
+                        const Color(0xFFE11D48), Iconsax.slash),
                   ],
                 ),
               ),
@@ -1503,8 +1525,9 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
             Container(
               padding: const EdgeInsets.all(7),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
+                color: color.withValues(alpha: context.isDark ? 0.2 : 0.12),
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: color.withValues(alpha: 0.22)),
               ),
               child: Icon(icon, color: color, size: 18),
             ),
@@ -1558,8 +1581,9 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
+              color: color.withValues(alpha: context.isDark ? 0.2 : 0.12),
               borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withValues(alpha: 0.22)),
             ),
             child: Icon(icon, color: color, size: 22),
           ),
@@ -1597,8 +1621,10 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
     );
   }
 
-  Widget _buildStatusFilterChip(String key, String label, Color color) {
+  Widget _buildStatusFilterChip(
+      String key, String label, Color color, IconData icon) {
     final isSelected = _statusFilter.toLowerCase() == key.toLowerCase();
+    final isDark = context.isDark;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
@@ -1608,22 +1634,40 @@ class _LeaveScreenState extends ConsumerState<LeaveScreen>
           onTap: () => setState(() => _statusFilter = key),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.15) : context.card,
+              color: isSelected
+                  ? color.withValues(alpha: isDark ? 0.22 : 0.14)
+                  : context.card,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected ? color : context.border,
                 width: isSelected ? 1.5 : 1,
               ),
             ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                color: isSelected ? color : context.textPrimary,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: color.withValues(
+                        alpha: isSelected ? 0.22 : (isDark ? 0.18 : 0.12)),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(icon, size: 13.5, color: color),
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                    color: isSelected ? color : context.textPrimary,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1690,16 +1734,18 @@ class _LeaveCard extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: _statusColor.withValues(alpha: 0.12),
+                    color: _statusColor.withValues(alpha: isDark ? 0.2 : 0.12),
                     borderRadius: BorderRadius.circular(14),
+                    border:
+                        Border.all(color: _statusColor.withValues(alpha: 0.22)),
                   ),
                   child: Icon(
                     data['is_approved'] == true
-                        ? Iconsax.tick_circle
+                        ? Iconsax.verify
                         : data['is_reviewed'] == true
-                            ? Iconsax.close_circle
+                            ? Iconsax.slash
                             : data['is_initial_approved'] == true
-                                ? Iconsax.verify
+                                ? Iconsax.shield_tick
                                 : Iconsax.timer_1,
                     color: _statusColor,
                     size: 22,
@@ -1932,7 +1978,7 @@ class _AdminLeaveCard extends StatelessWidget {
               ),
               // Status Badge
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: (isSickLeave && isInitialApproved
                           ? const Color(0xFF6366F1)
@@ -1940,19 +1986,34 @@ class _AdminLeaveCard extends StatelessWidget {
                       .withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(
-                  isSickLeave
-                      ? (isInitialApproved
-                          ? '📋 Initial Approved'
-                          : '⏳ Pending Initial')
-                      : 'Pending Review',
-                  style: TextStyle(
-                    color: isSickLeave && isInitialApproved
-                        ? const Color(0xFF6366F1)
-                        : const Color(0xFFF59E0B),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      isSickLeave && isInitialApproved
+                          ? Iconsax.shield_tick
+                          : Iconsax.timer_1,
+                      size: 13,
+                      color: isSickLeave && isInitialApproved
+                          ? const Color(0xFF6366F1)
+                          : const Color(0xFFF59E0B),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      isSickLeave
+                          ? (isInitialApproved
+                              ? 'Initial Approved'
+                              : 'Pending Initial')
+                          : 'Pending Review',
+                      style: TextStyle(
+                        color: isSickLeave && isInitialApproved
+                            ? const Color(0xFF6366F1)
+                            : const Color(0xFFF59E0B),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -3837,8 +3898,8 @@ void _showLeaveDetails(BuildContext context, Map leave, bool isAdmin,
                     isUploadingDoc
                         ? 'Uploading Medical Document...'
                         : (isSickLeave
-                            ? '📎 Attach Supporting Medical Document'
-                            : '📎 Attach Supporting Document'),
+                            ? 'Attach Supporting Medical Document'
+                            : 'Attach Supporting Document'),
                     style: const TextStyle(
                         color: Color(0xFF6366F1), fontWeight: FontWeight.w700),
                   ),
