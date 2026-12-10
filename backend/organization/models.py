@@ -1,3 +1,4 @@
+import datetime as _py_dt
 from django.db import models
 from django.contrib.auth import get_user_model
 from django.utils.text import slugify
@@ -479,19 +480,21 @@ class OrganizationSettings(models.Model):
     checkout_mode = models.CharField(
         max_length=16,
         choices=CHECKOUT_MODE_CHOICES,
-        default="manual",
-        help_text="Manual Check-Out (supports Overtime) or Auto Check-Out at shift end",
+        default="auto",
+        help_text="Manual Check-Out (supports Overtime) or Auto Mode (Auto In & Out)",
     )
     enforce_check_in_window = models.BooleanField(
         default=False,
         help_text="When enabled, employees can only check in between Check-In Time and Check-Out Time",
     )
     check_in_time = models.TimeField(
+        default=_py_dt.time(9, 30),
         null=True,
         blank=True,
         help_text="Scheduled shift check-in time (start of allowed check-in window)",
     )
     check_out_time = models.TimeField(
+        default=_py_dt.time(17, 0),
         null=True,
         blank=True,
         help_text="Scheduled shift check-out time (end of check-in window & auto-checkout / overtime baseline)",

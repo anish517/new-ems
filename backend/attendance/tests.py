@@ -1103,8 +1103,20 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
             enable_remote_attendance=True,
             checkout_mode='manual',
             enforce_check_in_window=False,
+            check_in_time=None,
+            check_out_time=None,
             overtime_grace_minutes=10,
         )
+
+    def test_default_settings_use_auto_mode_0930_to_1700(self):
+        """New OrganizationSettings default to Auto Mode with 09:30 AM - 05:00 PM shift."""
+        from organization.models import OrganizationSettings
+        other_org = Organization.objects.create(name="Default Auto Org")
+        default_settings = OrganizationSettings.objects.create(organization=other_org)
+        self.assertEqual(default_settings.checkout_mode, 'auto')
+        self.assertEqual(default_settings.check_in_time, time(9, 30))
+        self.assertEqual(default_settings.check_out_time, time(17, 0))
+        self.assertFalse(default_settings.enforce_check_in_window)
 
     def test_settings_validation_and_org_time_sync(self):
         """Settings API validates required times, ordering, and syncs Organization.opening/closing_time."""

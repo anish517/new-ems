@@ -98,7 +98,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _correctionLoading = false;
 
   // Schedule, Check-Out Mode & Overtime state (today status)
-  String _checkoutMode = 'manual'; // 'manual' | 'auto'
+  String _checkoutMode = 'auto'; // 'manual' | 'auto'
   bool _enforceCheckInWindow = false;
   String? _shiftCheckInTime;
   String? _shiftCheckOutTime;
@@ -119,10 +119,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _enableRemote = true;
   bool _enableDailyPerformance = true;
   bool _countRejectedCorrections = false;
-  String _settingsCheckoutMode = 'manual';
+  String _settingsCheckoutMode = 'auto';
   bool _settingsEnforceCheckInWindow = false;
-  TimeOfDay? _settingsCheckInTime;
-  TimeOfDay? _settingsCheckOutTime;
+  TimeOfDay? _settingsCheckInTime = const TimeOfDay(hour: 9, minute: 30);
+  TimeOfDay? _settingsCheckOutTime = const TimeOfDay(hour: 17, minute: 0);
   bool _geofenceLoading = false;
   bool _geofenceSaving = false;
   bool _detectingOfficeLocation = false;
@@ -806,7 +806,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _countRejectedCorrections =
               d['count_rejected_corrections'] ?? false;
           _settingsCheckoutMode =
-              (d['checkout_mode'] ?? 'manual').toString();
+              (d['checkout_mode'] ?? 'auto').toString();
           _settingsEnforceCheckInWindow =
               d['enforce_check_in_window'] == true;
           _settingsCheckInTime =
@@ -4482,7 +4482,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                           final picked = await showTimePicker(
                             context: context,
                             initialTime: _settingsCheckInTime ??
-                                const TimeOfDay(hour: 9, minute: 0),
+                                const TimeOfDay(hour: 9, minute: 30),
                           );
                           if (picked != null && mounted) {
                             setState(() => _settingsCheckInTime = picked);

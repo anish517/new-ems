@@ -546,6 +546,10 @@ class OrganizationSettingsView(RetrieveUpdateDestroyAPIView):
         if settings.check_out_time is None and org.closing_time is not None:
             settings.check_out_time = org.closing_time
             updated_fields.append('check_out_time')
+        if settings.checkout_mode == 'auto' and settings.auto_checkout_enabled_since is None:
+            import nepali_datetime
+            settings.auto_checkout_enabled_since = nepali_datetime.date.today()
+            updated_fields.append('auto_checkout_enabled_since')
         if updated_fields:
             settings.save(update_fields=updated_fields)
         return settings
