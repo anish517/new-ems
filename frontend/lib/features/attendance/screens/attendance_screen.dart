@@ -97,25 +97,40 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   List _adminCorrectionRequests = [];
   bool _correctionLoading = false;
 
+  // Schedule, Check-Out Mode & Overtime state (today status)
+  String _checkoutMode = 'manual'; // 'manual' | 'auto'
+  bool _enforceCheckInWindow = false;
+  String? _shiftCheckInTime;
+  String? _shiftCheckOutTime;
+  bool _isWithinCheckInWindow = true;
+  String? _checkInWindowMessage;
+  bool _isAutoCheckedOutToday = false;
+  int _overtimeMinutesToday = 0;
+  String _overtimeLabelToday = '';
+
   // Geofence & Governance Settings state
   final _officeLatCtrl = TextEditingController();
   final _officeLngCtrl = TextEditingController();
   final _officeRadiusCtrl = TextEditingController(text: '100');
   final _maxFreeCorrectionsCtrl = TextEditingController(text: '2');
   final _correctionPenaltyCtrl = TextEditingController(text: '0.5');
+  final _overtimeGraceCtrl = TextEditingController(text: '10');
   bool _enableInOffice = true;
   bool _enableRemote = true;
   bool _enableDailyPerformance = true;
   bool _countRejectedCorrections = false;
+  String _settingsCheckoutMode = 'manual';
+  bool _settingsEnforceCheckInWindow = false;
+  TimeOfDay? _settingsCheckInTime;
+  TimeOfDay? _settingsCheckOutTime;
   bool _geofenceLoading = false;
   bool _geofenceSaving = false;
   bool _detectingOfficeLocation = false;
 
   int _selectedAdminTab = 0;
-  Timer? _autoActionTimer;
+  Timer? _autoCheckInTimer;
   bool _autoInFlight = false;
-  bool _hasPromptedAutoAttendance =
-      true; // start true so we don't auto-prompt before data loads
+  bool _hasPromptedAutoCheckIn = true;
 
   @override
   void initState() {
@@ -133,128 +148,180 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     });
     WidgetsBinding.instance.addObserver(this);
     _loadAll().then((_) {
-      _hasPromptedAutoAttendance = false;
-      _attemptAutoAttendance();
+      _hasPromptedAutoCheckIn = false;
+      _attemptAutoCheckIn();
     });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _autoActionTimer?.cancel();
+    _autoCheckInTimer?.cancel();
     _adminTabs.dispose();
     _officeLatCtrl.dispose();
     _officeLngCtrl.dispose();
     _officeRadiusCtrl.dispose();
     _maxFreeCorrectionsCtrl.dispose();
     _correctionPenaltyCtrl.dispose();
+    _overtimeGraceCtrl.dispose();
     super.dispose();
+  }
+
+  TimeOfDay? _parseTimeOfDay(String? raw) {
+    if (raw == null || raw.trim().isEmpty || raw == 'null') return null;
+    final parts = raw.trim().split(':');
+    if (parts.length < 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return TimeOfDay(hour: h, minute: m);
+  }
+
+  String? _formatTimeForApi(TimeOfDay? t) {
+    if (t == null) return null;
+    return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:00';
+  }
+
+  String _formatTime12h(String? raw) {
+    final t = _parseTimeOfDay(raw);
+    if (t == null) return '--:--';
+    final period = t.hour >= 12 ? 'PM' : 'AM';
+    final h12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
+    return '${h12.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')} $period';
+  }
+
+  String _formatTimeOfDay12h(TimeOfDay? t) {
+    if (t == null) return 'Not set';
+    final period = t.hour >= 12 ? 'PM' : 'AM';
+    final h12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
+    return '${h12.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')} $period';
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _attemptAutoAttendance();
+      final isAdmin = ref.read(currentUserProvider)?.canManage ?? false;
+      if (!isAdmin) {
+        Future.wait([
+          _loadTodayStatus(),
+          _loadDailyHistory(),
+          _loadMyRemoteStatus(),
+        ]).then((_) {
+          _attemptAutoCheckIn();
+        });
+      }
     }
   }
 
-  Future<void> _attemptAutoAttendance() async {
-    if (_autoInFlight || _isLoading || _hasPromptedAutoAttendance) return;
+  bool _isNowInsideConfiguredShift() {
+    if (_enforceCheckInWindow && !_isWithinCheckInWindow) return false;
+    final start = _parseTimeOfDay(_shiftCheckInTime);
+    final end = _parseTimeOfDay(_shiftCheckOutTime);
+    if (start == null || end == null) return false;
+    final now = DateTime.now();
+    final nowMins = now.hour * 60 + now.minute;
+    final startMins = start.hour * 60 + start.minute;
+    final endMins = end.hour * 60 + end.minute;
+    return nowMins >= startMins && nowMins <= endMins;
+  }
+
+  bool _isPositionWithinAllowedGeofence(Position pos) {
+    final settings = ref.read(orgSettingsProvider);
+    if (settings.enableInOfficeAttendance &&
+        settings.officeLatitude != null &&
+        settings.officeLongitude != null) {
+      final officeDist = Geolocator.distanceBetween(
+        pos.latitude,
+        pos.longitude,
+        settings.officeLatitude!,
+        settings.officeLongitude!,
+      );
+      if (officeDist <= settings.allowedAttendanceRadius) {
+        return true;
+      }
+    }
+    if (settings.enableRemoteAttendance &&
+        _remoteStatus == 'active' &&
+        _myRemoteLat != null &&
+        _myRemoteLng != null) {
+      final remoteDist = Geolocator.distanceBetween(
+        pos.latitude,
+        pos.longitude,
+        _myRemoteLat!,
+        _myRemoteLng!,
+      );
+      if (remoteDist <= 50.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _attemptAutoCheckIn() async {
+    if (!mounted || _autoInFlight || _isLoading || _hasPromptedAutoCheckIn) {
+      return;
+    }
     final isAdmin = ref.read(currentUserProvider)?.canManage ?? false;
-    if (isAdmin) return; // keep this automatic for regular employees only
+    if (isAdmin) return;
+    if (_checkoutMode != 'auto') return;
+    if (_isCheckedIn || _hasCheckedOutToday) return;
+    if (!_isNowInsideConfiguredShift()) return;
 
     _autoInFlight = true;
     try {
-      if (!_isCheckedIn && !_hasCheckedOutToday) {
-        await _scheduleAutoAction(
-          message: 'Checking you in at the office…',
-          onFire: _performAutoCheckIn,
-        );
-      } else if (_isCheckedIn && _hasBeenCheckedInLongEnough()) {
-        await _scheduleAutoAction(
-          message: 'Checking you out…',
-          onFire: _performAutoCheckOut,
-        );
+      // Refresh org settings so office coordinates/radius are available for pre-check
+      await ref.read(orgSettingsProvider.notifier).loadSettings();
+      if (!mounted) return;
+
+      Position pos;
+      try {
+        pos = await _getLocation();
+      } catch (_) {
+        return; // Location unavailable/denied — stay silent, user can tap manual Clock In
       }
+      if (!mounted) return;
+      if (!_isPositionWithinAllowedGeofence(pos)) {
+        return; // Outside office & active WFH geofence — do not show countdown
+      }
+
+      _hasPromptedAutoCheckIn = true;
+      _autoCheckInTimer?.cancel();
+      bool cancelled = false;
+      final completer = Completer<void>();
+
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('📍 Auto Mode: Checking you in within geofence…'),
+        duration: const Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: 'CANCEL',
+          onPressed: () {
+            cancelled = true;
+            _autoCheckInTimer?.cancel();
+            if (!completer.isCompleted) completer.complete();
+          },
+        ),
+      ));
+
+      _autoCheckInTimer = Timer(const Duration(seconds: 5), () async {
+        if (!cancelled && mounted && !_isCheckedIn && !_hasCheckedOutToday) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          await _performAutoCheckIn(pos);
+        }
+        if (!completer.isCompleted) completer.complete();
+      });
+
+      await completer.future;
     } finally {
       _autoInFlight = false;
     }
   }
 
-  bool _hasBeenCheckedInLongEnough() {
-    if (_checkInTime == null) return false;
+  Future<void> _performAutoCheckIn(Position pos) async {
     try {
-      final now = DateTime.now();
-      String timeStr = _checkInTime!.trim().toUpperCase();
-      bool isPM = timeStr.contains('PM');
-      bool isAM = timeStr.contains('AM');
-
-      timeStr = timeStr
-          .replaceAll(' AM', '')
-          .replaceAll(' PM', '')
-          .replaceAll('AM', '')
-          .replaceAll('PM', '')
-          .trim();
-      final parts = timeStr.split(':');
-
-      int hour = int.parse(parts[0]);
-      int minute = parts.length > 1 ? int.parse(parts[1]) : 0;
-      int second = 0;
-      if (parts.length > 2) {
-        final secStr = parts[2].split('.')[0];
-        second = int.parse(secStr);
-      }
-
-      if (isPM && hour < 12) hour += 12;
-      if (isAM && hour == 12) hour = 0;
-
-      final checkedInAt =
-          DateTime(now.year, now.month, now.day, hour, minute, second);
-      if (now.hour < 17) return false;
-      return now.difference(checkedInAt) >= const Duration(hours: 6);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> _scheduleAutoAction({
-    required String message,
-    required Future<void> Function() onFire,
-  }) async {
-    _autoActionTimer?.cancel();
-    bool cancelled = false;
-    final completer = Completer<void>();
-    _hasPromptedAutoAttendance = true;
-
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(message),
-      duration: const Duration(seconds: 5),
-      behavior: SnackBarBehavior.floating,
-      action: SnackBarAction(
-        label: 'CANCEL',
-        onPressed: () {
-          cancelled = true;
-          _autoActionTimer?.cancel();
-          if (!completer.isCompleted) completer.complete();
-        },
-      ),
-    ));
-
-    _autoActionTimer = Timer(const Duration(seconds: 5), () async {
-      if (!cancelled && mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        await onFire();
-      }
-      if (!completer.isCompleted) completer.complete();
-    });
-
-    await completer.future;
-  }
-
-  Future<void> _performAutoCheckIn() async {
-    try {
-      final pos = await _getLocation();
       final res = await ApiService().post(AppConstants.checkIn, data: {
         'latitude': pos.latitude.toString(),
         'longitude': pos.longitude.toString(),
@@ -272,37 +339,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       await _loadStats();
       await _loadDailyHistory();
     } catch (e) {
-      final msg = ApiService.getErrorMessage(e);
-      if (!msg.toLowerCase().contains('radius')) {
-        _showSnack('⚠️ Auto check-in failed: $msg', AppColors.warning);
-      }
-    }
-  }
-
-  Future<void> _performAutoCheckOut() async {
-    try {
-      final pos = await _getLocation();
-      final res = await ApiService().post(AppConstants.checkOut, data: {
-        'latitude': pos.latitude.toString(),
-        'longitude': pos.longitude.toString(),
-      });
       if (!mounted) return;
-      setState(() {
-        _isCheckedIn = false;
-        _hasCheckedOutToday = true;
-        _checkInTime = null;
-        _lastAction =
-            'Auto checked out at ${res.data['check_out_time'] ?? res.data['check_in_time']}';
-      });
-      _showSnack('✅ Auto checked-out — see you next time!', AppColors.success);
-      await _loadTodayStatus();
-      await _loadStats();
-      await _loadDailyHistory();
-    } catch (e) {
       final msg = ApiService.getErrorMessage(e);
       if (!msg.toLowerCase().contains('radius')) {
-        _showSnack('⚠️ Auto check-out failed: $msg', AppColors.warning);
+        _showSnack('⚠️ Auto check-in skipped: $msg', AppColors.warning);
       }
+      await _loadTodayStatus();
     }
   }
 
@@ -333,16 +375,26 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       final res = await ApiService()
           .get('${AppConstants.attendanceBase}/today-status/');
       if (mounted) {
+        final d = res.data;
         setState(() {
-          _isCheckedIn = res.data['is_checked_in'] == true;
-          _checkInTime = res.data['check_in_time']?.toString();
-          _hasCheckedOutToday = res.data['has_checked_out_today'] == true;
+          _isCheckedIn = d['is_checked_in'] == true;
+          _checkInTime = d['check_in_time']?.toString();
+          _hasCheckedOutToday = d['has_checked_out_today'] == true;
           _completedSecondsToday =
-              ((res.data['completed_seconds_today'] ?? 0) as num).toInt();
+              ((d['completed_seconds_today'] ?? 0) as num).toInt();
           _elapsedSecondsToday =
-              ((res.data['elapsed_seconds_today'] ?? _completedSecondsToday)
-                      as num)
+              ((d['elapsed_seconds_today'] ?? _completedSecondsToday) as num)
                   .toInt();
+          _checkoutMode = (d['checkout_mode'] ?? 'manual').toString();
+          _enforceCheckInWindow = d['enforce_check_in_window'] == true;
+          _shiftCheckInTime = d['check_in_time_window']?.toString();
+          _shiftCheckOutTime = d['check_out_time_window']?.toString();
+          _isWithinCheckInWindow = d['is_within_check_in_window'] != false;
+          _checkInWindowMessage = d['check_in_window_message']?.toString();
+          _isAutoCheckedOutToday = d['is_auto_checked_out_today'] == true;
+          _overtimeMinutesToday =
+              ((d['overtime_minutes_today'] ?? 0) as num).toInt();
+          _overtimeLabelToday = (d['overtime_label_today'] ?? '').toString();
           _statusFetchedAt = DateTime.now();
         });
       }
@@ -753,6 +805,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               '${d['correction_penalty_points'] ?? 0.5}';
           _countRejectedCorrections =
               d['count_rejected_corrections'] ?? false;
+          _settingsCheckoutMode =
+              (d['checkout_mode'] ?? 'manual').toString();
+          _settingsEnforceCheckInWindow =
+              d['enforce_check_in_window'] == true;
+          _settingsCheckInTime =
+              _parseTimeOfDay(d['check_in_time']?.toString());
+          _settingsCheckOutTime =
+              _parseTimeOfDay(d['check_out_time']?.toString());
+          _overtimeGraceCtrl.text =
+              '${d['overtime_grace_minutes'] ?? 10}';
           _geofenceLoading = false;
         });
       }
@@ -780,6 +842,36 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   }
 
   Future<void> _saveGeofenceSettings() async {
+    if (_settingsEnforceCheckInWindow &&
+        (_settingsCheckInTime == null || _settingsCheckOutTime == null)) {
+      _showSnack(
+        '⚠️ Please select both Check-In Time and Check-Out Time to enforce the check-in window.',
+        AppColors.warning,
+      );
+      return;
+    }
+    if (_settingsCheckoutMode == 'auto' &&
+        (_settingsCheckInTime == null || _settingsCheckOutTime == null)) {
+      _showSnack(
+        '⚠️ Please select both Check-In Time and Check-Out Time to enable Auto Mode.',
+        AppColors.warning,
+      );
+      return;
+    }
+    if (_settingsCheckInTime != null && _settingsCheckOutTime != null) {
+      final inMins =
+          _settingsCheckInTime!.hour * 60 + _settingsCheckInTime!.minute;
+      final outMins =
+          _settingsCheckOutTime!.hour * 60 + _settingsCheckOutTime!.minute;
+      if (outMins <= inMins) {
+        _showSnack(
+          '⚠️ Check-Out Time must be later than Check-In Time.',
+          AppColors.warning,
+        );
+        return;
+      }
+    }
+
     setState(() => _geofenceSaving = true);
     try {
       final payload = {
@@ -790,6 +882,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         'enable_in_office_attendance': _enableInOffice,
         'enable_remote_attendance': _enableRemote,
         'enable_daily_performance': _enableDailyPerformance,
+        'checkout_mode': _settingsCheckoutMode,
+        'enforce_check_in_window': _settingsEnforceCheckInWindow,
+        'check_in_time': _formatTimeForApi(_settingsCheckInTime),
+        'check_out_time': _formatTimeForApi(_settingsCheckOutTime),
+        'overtime_grace_minutes':
+            int.tryParse(_overtimeGraceCtrl.text.trim()) ?? 10,
         'max_free_corrections_per_month':
             int.tryParse(_maxFreeCorrectionsCtrl.text.trim()) ?? 2,
         'correction_penalty_points':
@@ -1827,6 +1925,19 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       return;
     }
 
+    // Refresh shift window check before opening camera if previously outside window
+    if (_enforceCheckInWindow && !_isWithinCheckInWindow) {
+      await _loadTodayStatus();
+      if (!mounted) return;
+      if (_enforceCheckInWindow && !_isWithinCheckInWindow) {
+        _showSnack(
+          '⚠️ ${_checkInWindowMessage ?? 'Check-in is currently outside the configured shift window.'}',
+          AppColors.warning,
+        );
+        return;
+      }
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1890,6 +2001,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         setState(() => _isCheckedIn = true);
         _showSnack('⚠️ You are already checked in. Please check out first.',
             AppColors.warning);
+        await _loadTodayStatus();
+      } else if (msg.toLowerCase().contains('shift window') ||
+          msg.toLowerCase().contains('only allowed between')) {
+        _showSnack('⚠️ $msg', AppColors.warning);
         await _loadTodayStatus();
       } else if (msg.toLowerCase().contains('expired') ||
           msg.toLowerCase().contains('scheduled')) {
@@ -1959,20 +2074,34 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       final res =
           await ApiService().uploadFile(AppConstants.checkOut, formData);
       if (!mounted) return;
+      final isOt = res.data['is_overtime'] == true;
+      final otLabel = (res.data['overtime_label'] ?? '').toString();
       setState(() {
         _isCheckedIn = false;
         _hasCheckedOutToday = true;
         _checkInTime = null;
-        _lastAction = 'Checked out at ${res.data['check_out_time']}';
+        _lastAction = isOt && otLabel.isNotEmpty
+            ? 'Checked out at ${res.data['check_out_time']} (Overtime: $otLabel)'
+            : 'Checked out at ${res.data['check_out_time']}';
       });
-      _showSnack('✅ Checked out successfully!', AppColors.success);
+      _showSnack(
+        isOt && otLabel.isNotEmpty
+            ? '✅ Checked out successfully! Overtime recorded ($otLabel)'
+            : '✅ Checked out successfully!',
+        isOt ? const Color(0xFFD97706) : AppColors.success,
+      );
       await _loadTodayStatus();
       await _loadStats();
       await _loadDailyHistory();
     } catch (e) {
       if (!mounted) return;
       final msg = ApiService.getErrorMessage(e);
-      if (msg.toLowerCase().contains('expired') ||
+      if (msg.toLowerCase().contains('automatically checked out')) {
+        _showSnack('ℹ️ $msg', AppColors.primary);
+        await _loadTodayStatus();
+        await _loadStats();
+        await _loadDailyHistory();
+      } else if (msg.toLowerCase().contains('expired') ||
           msg.toLowerCase().contains('scheduled')) {
         _showSnack('⚠️ $msg', AppColors.warning);
         await _loadMyRemoteStatus();
@@ -2513,40 +2642,147 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
             ),
             child: Column(
               children: [
-                if (_remoteStatus == 'active' || _remoteStatus == 'scheduled')
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.35)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                if (_remoteStatus == 'active' ||
+                    _remoteStatus == 'scheduled' ||
+                    (_shiftCheckInTime != null && _shiftCheckOutTime != null) ||
+                    _overtimeMinutesToday > 0 ||
+                    (!_isCheckedIn && _isAutoCheckedOutToday))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [
-                        Icon(
-                          _remoteStatus == 'active'
-                              ? Iconsax.home_wifi
-                              : Iconsax.calendar_tick,
-                          color: Colors.white,
-                          size: 14,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _remoteStatus == 'active'
-                              ? (_remoteToDate != null
-                                  ? 'WFH Active • ${_remainingWfhHint(_remoteToDate)}'
-                                  : 'WFH Active')
-                              : 'WFH Scheduled • Starts ${_formatDate(_remoteFromDate)}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
+                        if (_remoteStatus == 'active' ||
+                            _remoteStatus == 'scheduled')
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.35)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _remoteStatus == 'active'
+                                      ? Iconsax.home_wifi
+                                      : Iconsax.calendar_tick,
+                                  color: Colors.white,
+                                  size: 14,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _remoteStatus == 'active'
+                                      ? (_remoteToDate != null
+                                          ? 'WFH Active • ${_remainingWfhHint(_remoteToDate)}'
+                                          : 'WFH Active')
+                                      : 'WFH Scheduled • Starts ${_formatDate(_remoteFromDate)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                        if (_shiftCheckInTime != null &&
+                            _shiftCheckOutTime != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.3)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _checkoutMode == 'auto'
+                                      ? Iconsax.autobrightness
+                                      : Iconsax.clock,
+                                  color: Colors.white,
+                                  size: 13.5,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Shift: ${_formatTime12h(_shiftCheckInTime)} – ${_formatTime12h(_shiftCheckOutTime)}${_checkoutMode == 'auto' ? ' • Auto Mode' : ''}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (_overtimeMinutesToday > 0)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B),
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.18),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Iconsax.timer_1,
+                                    color: Colors.white, size: 14),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Overtime ${_overtimeLabelToday.isNotEmpty ? _overtimeLabelToday : '+${_overtimeMinutesToday}m OT'}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (!_isCheckedIn && _isAutoCheckedOutToday)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.24),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.4)),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Iconsax.autobrightness,
+                                    color: Colors.white, size: 13.5),
+                                SizedBox(width: 5),
+                                Text(
+                                  'Auto Checked Out Today',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -2586,6 +2822,43 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                     initialSeconds: _elapsedSecondsToday,
                     anchorTime: _statusFetchedAt,
                     heroStyle: true,
+                  ),
+                if (!_isCheckedIn &&
+                    _enforceCheckInWindow &&
+                    !_isWithinCheckInWindow)
+                  Container(
+                    margin: const EdgeInsets.only(top: 12),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.28)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Iconsax.lock_1,
+                            size: 15, color: Colors.white),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            _shiftCheckInTime != null &&
+                                    _shiftCheckOutTime != null
+                                ? 'Check-in allowed only between ${_formatTime12h(_shiftCheckInTime)} and ${_formatTime12h(_shiftCheckOutTime)}'
+                                : (_checkInWindowMessage ??
+                                    'Outside allowed check-in window'),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 const SizedBox(height: 22),
                 ElevatedButton.icon(
@@ -2998,7 +3271,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               const SizedBox(height: 12),
               Divider(color: context.border),
               const SizedBox(height: 10),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   Container(
                     padding:
@@ -3015,7 +3290,6 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                           fontSize: 12),
                     ),
                   ),
-                  const SizedBox(width: 10),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -3031,6 +3305,59 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                           fontSize: 12),
                     ),
                   ),
+                  if (log['is_overtime'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD97706).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: const Color(0xFFD97706)
+                                .withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Iconsax.timer_1,
+                              size: 13, color: Color(0xFFD97706)),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Overtime ${(log['overtime_label'] ?? '').toString().isNotEmpty ? log['overtime_label'] : '+${log['overtime_minutes'] ?? 0}m OT'}',
+                            style: const TextStyle(
+                              color: Color(0xFFD97706),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (log['is_auto_checked_out'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Iconsax.autobrightness,
+                              size: 13, color: AppColors.primary),
+                          SizedBox(width: 5),
+                          Text(
+                            'Auto Checked Out',
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 18),
@@ -3955,6 +4282,357 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
           const SizedBox(height: 20),
 
+          // Shift Schedule, Check-Out Mode & Overtime Card
+          Container(
+            padding: EdgeInsets.all(isMobile ? 16 : 24),
+            decoration: BoxDecoration(
+              color: context.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: context.border, width: 1),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.03),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Iconsax.clock,
+                          color: AppColors.primary, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Shift Schedule, Check-Out Mode & Overtime',
+                            style: TextStyle(
+                              fontSize: isMobile ? 15 : 17,
+                              fontWeight: FontWeight.w800,
+                              color: context.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            'Control allowed check-in hours, auto vs. manual check-out, and overtime flagging',
+                            style: TextStyle(
+                                fontSize: 12, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Divider(color: context.border, height: 1),
+                const SizedBox(height: 16),
+
+                // Attendance Mode Selector (Manual vs Auto)
+                Text(
+                  'Attendance Mode (Auto vs. Manual)',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: context.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                LayoutBuilder(
+                  builder: (context, c) {
+                    final narrow = c.maxWidth < 460;
+                    Widget modeOption({
+                      required String value,
+                      required String title,
+                      required String subtitle,
+                      required IconData icon,
+                      required Color color,
+                    }) {
+                      final selected = _settingsCheckoutMode == value;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () =>
+                            setState(() => _settingsCheckoutMode = value),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? color.withValues(alpha: 0.1)
+                                : context.card,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: selected ? color : context.border,
+                              width: selected ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Icon(icon, size: 18, color: color),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            title,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: selected
+                                                  ? color
+                                                  : context.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        Icon(
+                                          selected
+                                              ? Iconsax.tick_circle5
+                                              : Iconsax.record,
+                                          size: 18,
+                                          color: selected
+                                              ? color
+                                              : AppColors.textSecondary,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      subtitle,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    final manualCard = modeOption(
+                      value: 'manual',
+                      title: 'Manual Mode',
+                      subtitle:
+                          'Manual Check-In & Check-Out. Check-outs past grace clearly show Overtime.',
+                      icon: Iconsax.timer_1,
+                      color: const Color(0xFFF59E0B),
+                    );
+                    final autoCard = modeOption(
+                      value: 'auto',
+                      title: 'Auto Mode (Auto In & Out)',
+                      subtitle:
+                          'Auto Check-In on app open inside geofence during shift hours & server Auto Check-Out at Check-Out Time.',
+                      icon: Iconsax.autobrightness,
+                      color: AppColors.primary,
+                    );
+
+                    if (narrow) {
+                      return Column(
+                        children: [
+                          manualCard,
+                          const SizedBox(height: 10),
+                          autoCard,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: manualCard),
+                        const SizedBox(width: 12),
+                        Expanded(child: autoCard),
+                      ],
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 16),
+
+                // Check-In Time & Check-Out Time Pickers
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: _settingsCheckInTime ??
+                                const TimeOfDay(hour: 9, minute: 0),
+                          );
+                          if (picked != null && mounted) {
+                            setState(() => _settingsCheckInTime = picked);
+                          }
+                        },
+                        child: InputDecorator(
+                          decoration: InputDecoration(
+                            labelText: 'Check-In Time',
+                            prefixIcon: const Icon(Iconsax.login, size: 18),
+                            suffixIcon: _settingsCheckInTime != null
+                                ? IconButton(
+                                    icon: const Icon(Iconsax.close_circle,
+                                        size: 16),
+                                    tooltip: 'Clear',
+                                    onPressed: () => setState(
+                                        () => _settingsCheckInTime = null),
+                                  )
+                                : null,
+                          ),
+                          child: Text(
+                            _formatTimeOfDay12h(_settingsCheckInTime),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
+                              color: _settingsCheckInTime != null
+                                  ? context.textPrimary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () async {
+                          final picked = await showTimePicker(
+                            context: context,
+                            initialTime: _settingsCheckOutTime ??
+                                const TimeOfDay(hour: 17, minute: 0),
+                          );
+                          if (picked != null && mounted) {
+                            setState(() => _settingsCheckOutTime = picked);
+                          }
+                        },
+                        child: InputDecorator(
+                          decoration: InputDecoration(
+                            labelText: 'Check-Out Time',
+                            prefixIcon: const Icon(Iconsax.logout, size: 18),
+                            suffixIcon: _settingsCheckOutTime != null
+                                ? IconButton(
+                                    icon: const Icon(Iconsax.close_circle,
+                                        size: 16),
+                                    tooltip: 'Clear',
+                                    onPressed: () => setState(
+                                        () => _settingsCheckOutTime = null),
+                                  )
+                                : null,
+                          ),
+                          child: Text(
+                            _formatTimeOfDay12h(_settingsCheckOutTime),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
+                              color: _settingsCheckOutTime != null
+                                  ? context.textPrimary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    title: const Text(
+                      'Restrict Check-In to Shift Window',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      _settingsCheckInTime != null &&
+                              _settingsCheckOutTime != null
+                          ? 'Employees (In-Office & WFH) can only check in between ${_formatTimeOfDay12h(_settingsCheckInTime)} and ${_formatTimeOfDay12h(_settingsCheckOutTime)}.'
+                          : 'When enabled, staff can only check in between the configured Check-In and Check-Out times.',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    value: _settingsEnforceCheckInWindow,
+                    onChanged: (v) =>
+                        setState(() => _settingsEnforceCheckInWindow = v),
+                    activeThumbColor: AppColors.primary,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+
+                if (_settingsCheckoutMode == 'manual') ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _overtimeGraceCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Overtime Grace Period (Minutes)',
+                      hintText: 'e.g. 10',
+                      helperText:
+                          'Manual check-outs exceeding Check-Out Time + grace minutes are flagged as Overtime (counted from Check-Out Time).',
+                      helperMaxLines: 2,
+                      prefixIcon: Icon(Iconsax.timer_start, size: 18),
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.25)),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Iconsax.info_circle,
+                            size: 16, color: AppColors.primary),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'In Auto Mode, employees opening Attendance inside the office/WFH geofence during shift hours are auto checked-in (with 5s cancel), and open sessions are auto checked-out on the server at Check-Out Time (early manual out allowed). Switch to Manual Mode to track Overtime.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
           // Attendance Policy Rules Card
           Container(
             padding: EdgeInsets.all(isMobile ? 16 : 24),
@@ -4315,6 +4993,12 @@ class _AttendanceLogTile extends StatelessWidget {
     final checkedIn = log['check_in_time'] != null;
     final checkedOut = log['check_out_time'] != null;
     final isRemote = log['is_remote'] == true;
+    final isOvertime = log['is_overtime'] == true;
+    final int overtimeMinutes = ((log['overtime_minutes'] ?? 0) as num).toInt();
+    final String overtimeLabel = (log['overtime_label'] ?? '').toString().isNotEmpty
+        ? log['overtime_label'].toString()
+        : '+${overtimeMinutes}m OT';
+    final isAutoCheckedOut = log['is_auto_checked_out'] == true;
     final isActiveToday = log['is_active_today'] == true;
     final hasOpenSession = log['has_open_session'] == true ||
         (checkedIn && !checkedOut);
@@ -4426,6 +5110,51 @@ class _AttendanceLogTile extends StatelessWidget {
                       Text('${hours.toStringAsFixed(1)}h',
                           style: const TextStyle(
                               fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (isOvertime)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD97706).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color:
+                                const Color(0xFFD97706).withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Iconsax.timer_1,
+                                size: 11, color: Color(0xFFD97706)),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Overtime $overtimeLabel',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFFD97706),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (isAutoCheckedOut)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('Auto Out',
+                            style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primary)),
+                      ),
                     if (isRemote)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

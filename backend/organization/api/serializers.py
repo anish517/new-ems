@@ -256,6 +256,11 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "allowed_attendance_radius",
             "enable_in_office_attendance",
             "enable_remote_attendance",
+            "checkout_mode",
+            "enforce_check_in_window",
+            "check_in_time",
+            "check_out_time",
+            "overtime_grace_minutes",
             "enable_daily_performance",
             "max_free_corrections_per_month",
             "correction_penalty_points",
@@ -271,6 +276,44 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
         if value is not None and value < 0:
             raise serializers.ValidationError("Correction penalty points cannot be negative.")
         return value
+
+    def validate_overtime_grace_minutes(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Overtime grace minutes cannot be negative.")
+        return value
+
+    def validate(self, attrs):
+        instance = getattr(self, "instance", None)
+        checkout_mode = attrs.get(
+            "checkout_mode",
+            instance.checkout_mode if instance is not None else "manual",
+        )
+        enforce_window = attrs.get(
+            "enforce_check_in_window",
+            instance.enforce_check_in_window if instance is not None else False,
+        )
+        check_in_time = attrs.get(
+            "check_in_time",
+            instance.check_in_time if instance is not None else None,
+        )
+        check_out_time = attrs.get(
+            "check_out_time",
+            instance.check_out_time if instance is not None else None,
+        )
+
+        if enforce_window and (not check_in_time or not check_out_time):
+            raise serializers.ValidationError(
+                "Both Check-In Time and Check-Out Time are required when enforcing the check-in window."
+            )
+        if checkout_mode == "auto" and (not check_in_time or not check_out_time):
+            raise serializers.ValidationError(
+                "Both Check-In Time and Check-Out Time are required when Auto Mode is enabled."
+            )
+        if check_in_time and check_out_time and check_out_time <= check_in_time:
+            raise serializers.ValidationError(
+                {"check_out_time": "Check-Out Time must be later than Check-In Time."}
+            )
+        return attrs
 
 
 class EmployeeProfileChangeRequestSerializer(serializers.ModelSerializer):

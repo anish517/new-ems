@@ -8,6 +8,14 @@ import csv
 
 from attendance.models import Attendance, CheckInOut, RemoteWorkPermission, RemoteWorkRequest, AttendanceCorrectionRequest
 from attendance.utils import is_within_radius
+from attendance.schedule_utils import (
+    compute_overtime_minutes,
+    format_overtime_label,
+    format_time_12h,
+    is_within_check_in_window,
+    sync_auto_checkout_for_employee,
+    sync_auto_checkout_for_org,
+)
 from organization.models import Employee, OrganizationAddress, OrganizationSettings
 from .serializers import (
     AttendanceSerializer,
@@ -206,8 +214,18 @@ class CheckIn(APIView):
             return Response({"error": "No employee profile linked to this account."},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        # ── Load Global Settings (master switches + geolocation) ──────────────
+        # ── Load Global Settings (master switches + geolocation + schedule) ───
+        now_np = nepali_datetime.datetime.now()
         org_settings = OrganizationSettings.objects.filter(organization=organization).first()
+        sync_auto_checkout_for_employee(
+            request.user.employee, org_settings=org_settings, now_np=now_np
+        )
+
+        # Enforce configured shift check-in time window (applies to both In-Office & WFH)
+        within_window, window_error = is_within_check_in_window(now_np.time(), org_settings)
+        if not within_window:
+            return Response({'error': window_error}, status=status.HTTP_403_FORBIDDEN)
+
         enable_in_office = org_settings.enable_in_office_attendance if org_settings else True
         enable_remote = org_settings.enable_remote_attendance if org_settings else True
         allowed_radius = (org_settings.allowed_attendance_radius or 100) if org_settings else 100
@@ -229,7 +247,11 @@ class CheckIn(APIView):
         remote_work_permission = RemoteWorkPermission.objects.filter(
             employee=request.user.employee
         ).first()
-        remote_status = remote_work_permission.get_status() if remote_work_permission else 'inactive'
+        remote_status = (
+            remote_work_permission.get_status(today=now_np.date())
+            if remote_work_permission
+            else 'inactive'
+        )
 
         # ── Compute whether within office radius ──────────────────────────────
         within_organization_radius = is_within_radius(
@@ -276,7 +298,7 @@ class CheckIn(APIView):
                 return Response(
                     {'error': 'You are not within the office radius. Contact your admin to enable remote work.'},
                     status=status.HTTP_403_FORBIDDEN)
-            if not remote_work_permission.has_perm(user_lat, user_lng):
+            if not remote_work_permission.has_perm(user_lat, user_lng, today=now_np.date()):
                 return Response(
                     {'error': 'You are not within the approved 50m radius of your remote work location.'},
                     status=status.HTTP_403_FORBIDDEN)
@@ -286,7 +308,7 @@ class CheckIn(APIView):
         try:
             check_in = Attendance.check_in(
                 request.user.employee, lat=user_lat, lng=user_lng,
-                within_radius=within_organization_radius, photo=photo)
+                within_radius=within_organization_radius, photo=photo, now_np=now_np)
         except ValueError as e:
             return Response({'error': str(e)}, status=status.HTTP_409_CONFLICT)
 
@@ -325,8 +347,30 @@ class CheckOut(APIView):
             return Response({"error": "No employee profile linked to this account."},
                             status=status.HTTP_400_BAD_REQUEST)
 
-        # ── Load Global Settings (master switches + geolocation) ──────────────
+        # ── Load Global Settings (master switches + geolocation + schedule) ───
+        now_np = nepali_datetime.datetime.now()
         org_settings = OrganizationSettings.objects.filter(organization=organization).first()
+        closed_auto = sync_auto_checkout_for_employee(
+            request.user.employee, org_settings=org_settings, now_np=now_np
+        )
+        if closed_auto > 0 and org_settings and org_settings.check_out_time:
+            has_still_open = CheckInOut.objects.filter(
+                attendance__employee=request.user.employee,
+                attendance__date=now_np.date(),
+                check_out__isnull=True,
+            ).exists()
+            if not has_still_open:
+                return Response(
+                    {
+                        'error': (
+                            f'Your session was already automatically checked out at '
+                            f'{format_time_12h(org_settings.check_out_time)}.'
+                        ),
+                        'is_auto_checked_out': True,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         enable_remote = org_settings.enable_remote_attendance if org_settings else True
         allowed_radius = (org_settings.allowed_attendance_radius or 100) if org_settings else 100
 
@@ -346,7 +390,11 @@ class CheckOut(APIView):
         remote_work_permission = RemoteWorkPermission.objects.filter(
             employee=request.user.employee
         ).first()
-        remote_status = remote_work_permission.get_status() if remote_work_permission else 'inactive'
+        remote_status = (
+            remote_work_permission.get_status(today=now_np.date())
+            if remote_work_permission
+            else 'inactive'
+        )
 
         within_organization_radius = is_within_radius(
             current_lat=user_lat, current_lng=user_lng,
@@ -382,7 +430,7 @@ class CheckOut(APIView):
                 return Response(
                     {'error': 'You are not within the office radius. Contact your admin to enable remote work.'},
                     status=status.HTTP_403_FORBIDDEN)
-            if not remote_work_permission.has_perm(user_lat, user_lng):
+            if not remote_work_permission.has_perm(user_lat, user_lng, today=now_np.date()):
                 return Response(
                     {'error': 'You are not within the approved 50m radius of your remote work location.'},
                     status=status.HTTP_403_FORBIDDEN)
@@ -392,13 +440,28 @@ class CheckOut(APIView):
         try:
             check_in = Attendance.check_out(
                 request.user.employee, lat=user_lat, lng=user_lng,
-                within_radius=within_organization_radius, photo=photo)
+                within_radius=within_organization_radius, photo=photo, now_np=now_np)
         except ValueError as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Compute & persist overtime in Manual Check-Out mode
+        if org_settings and org_settings.checkout_mode == 'manual' and org_settings.check_out_time:
+            ot_mins = compute_overtime_minutes(
+                check_in.check_out,
+                org_settings.check_out_time,
+                org_settings.overtime_grace_minutes,
+            )
+            if ot_mins > 0:
+                check_in.overtime_minutes = ot_mins
+                check_in.save(update_fields=['overtime_minutes'])
 
         return Response({
             "check_out_time": check_in.check_out,
             "is_remote": check_in.attendance.is_remote,
+            "overtime_minutes": check_in.overtime_minutes,
+            "is_overtime": check_in.overtime_minutes > 0,
+            "overtime_label": format_overtime_label(check_in.overtime_minutes),
+            "is_auto_checked_out": check_in.is_auto_checked_out,
         })
 
 
@@ -447,6 +510,22 @@ class TodayAttendanceStatusAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        now_np = nepali_datetime.datetime.now()
+        today = now_np.date()
+
+        schedule_meta = {
+            'checkout_mode': 'manual',
+            'enforce_check_in_window': False,
+            'check_in_time_window': None,
+            'check_out_time_window': None,
+            'overtime_grace_minutes': 10,
+            'is_within_check_in_window': True,
+            'check_in_window_message': None,
+            'is_auto_checked_out_today': False,
+            'overtime_minutes_today': 0,
+            'is_overtime_today': False,
+            'overtime_label_today': '',
+        }
         empty_payload = {
             'is_checked_in': False,
             'check_in_time': None,
@@ -455,25 +534,62 @@ class TodayAttendanceStatusAPIView(APIView):
             'sessions_count': 0,
             'completed_seconds_today': 0,
             'elapsed_seconds_today': 0,
+            **schedule_meta,
         }
         try:
             employee = request.user.employee
         except Exception:
             return Response(empty_payload)
 
-        now_np = nepali_datetime.datetime.now()
-        today = now_np.date()
+        org = getattr(employee, 'organization', None)
+        org_settings = OrganizationSettings.objects.filter(organization=org).first() if org else None
+        sync_auto_checkout_for_employee(employee, org_settings=org_settings, now_np=now_np)
+
+        if org_settings:
+            within_window, window_err = is_within_check_in_window(now_np.time(), org_settings)
+            schedule_meta.update({
+                'checkout_mode': org_settings.checkout_mode or 'manual',
+                'enforce_check_in_window': bool(org_settings.enforce_check_in_window),
+                'check_in_time_window': str(org_settings.check_in_time) if org_settings.check_in_time else None,
+                'check_out_time_window': str(org_settings.check_out_time) if org_settings.check_out_time else None,
+                'overtime_grace_minutes': int(org_settings.overtime_grace_minutes if org_settings.overtime_grace_minutes is not None else 10),
+                'is_within_check_in_window': within_window,
+                'check_in_window_message': window_err,
+            })
+
         attendance = Attendance.objects.filter(
             employee=employee, date=today
         ).prefetch_related('check_ins_outs').first()
         if not attendance:
-            return Response(empty_payload)
+            return Response({**empty_payload, **schedule_meta})
 
         checkins_sorted = sorted(attendance.check_ins_outs.all(), key=lambda x: x.id)
         timing = _compute_session_seconds(checkins_sorted, attendance.date, today, now_np.time())
         open_checkin = timing['open_checkin']
         first_checkin = next((c for c in checkins_sorted if c.check_in), None)
         has_checked_out_today = any(c.check_out is not None for c in checkins_sorted)
+        is_auto_checked_out_today = any(bool(c.is_auto_checked_out) for c in checkins_sorted)
+
+        overtime_today = max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
+        if (
+            open_checkin is not None
+            and org_settings
+            and org_settings.checkout_mode == 'manual'
+            and org_settings.check_out_time
+        ):
+            live_ot = compute_overtime_minutes(
+                now_np.time(),
+                org_settings.check_out_time,
+                org_settings.overtime_grace_minutes,
+            )
+            overtime_today = max(overtime_today, live_ot)
+
+        schedule_meta.update({
+            'is_auto_checked_out_today': is_auto_checked_out_today,
+            'overtime_minutes_today': overtime_today,
+            'is_overtime_today': overtime_today > 0,
+            'overtime_label_today': format_overtime_label(overtime_today),
+        })
 
         return Response({
             'is_checked_in': open_checkin is not None,
@@ -483,6 +599,7 @@ class TodayAttendanceStatusAPIView(APIView):
             'sessions_count': len(checkins_sorted),
             'completed_seconds_today': timing['completed_seconds'],
             'elapsed_seconds_today': timing['live_elapsed_seconds'],
+            **schedule_meta,
         })
 
 
@@ -502,6 +619,13 @@ class AttendanceListAPIView(APIView):
                 
         if not org:
             return Response([])
+
+        now_np = nepali_datetime.datetime.now()
+        today_bs = now_np.date()
+        now_time = now_np.time()
+
+        org_settings = OrganizationSettings.objects.filter(organization=org).first()
+        sync_auto_checkout_for_org(org, org_settings=org_settings, now_np=now_np)
 
         date_str = request.GET.get('date')
         employee_id = request.GET.get('employee')
@@ -549,10 +673,6 @@ class AttendanceListAPIView(APIView):
         paginator.page_size = 50
         paginated_qs = paginator.paginate_queryset(qs, request)
 
-        now_np = nepali_datetime.datetime.now()
-        today_bs = now_np.date()
-        now_time = now_np.time()
-
         result = []
         for att in paginated_qs:
             checkins = list(att.check_ins_outs.all())
@@ -568,11 +688,28 @@ class AttendanceListAPIView(APIView):
             
             timing = _compute_session_seconds(checkins_sorted, att.date, today_bs, now_time)
             total_secs = timing['completed_seconds']
+            day_overtime_minutes = max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
+            if (
+                timing['is_active_today']
+                and org_settings
+                and org_settings.checkout_mode == 'manual'
+                and org_settings.check_out_time
+            ):
+                live_ot = compute_overtime_minutes(
+                    now_time,
+                    org_settings.check_out_time,
+                    org_settings.overtime_grace_minutes,
+                )
+                day_overtime_minutes = max(day_overtime_minutes, live_ot)
+            is_auto_checked_out = bool(last_co and last_co.is_auto_checked_out)
+
             history = []
             for ci_out in checkins_sorted:
                 history.append({
                     'in': str(ci_out.check_in) if ci_out.check_in else None,
                     'out': str(ci_out.check_out) if ci_out.check_out else None,
+                    'is_auto_checked_out': bool(ci_out.is_auto_checked_out),
+                    'overtime_minutes': int(ci_out.overtime_minutes or 0),
                 })
                 
             result.append({
@@ -588,6 +725,10 @@ class AttendanceListAPIView(APIView):
                 'has_open_session': timing['has_open_session'],
                 'is_active_today': timing['is_active_today'],
                 'live_elapsed_seconds': timing['live_elapsed_seconds'],
+                'overtime_minutes': day_overtime_minutes,
+                'is_overtime': day_overtime_minutes > 0,
+                'overtime_label': format_overtime_label(day_overtime_minutes),
+                'is_auto_checked_out': is_auto_checked_out,
                 'check_in_lat': str(att.check_in_lat) if att.check_in_lat else None,
                 'check_in_lng': str(att.check_in_lng) if att.check_in_lng else None,
                 'check_out_lat': str(att.check_out_lat) if att.check_out_lat else None,
@@ -1038,6 +1179,7 @@ class GenerateAttendanceReportAPIView(APIView):
                 organization = Organization.objects.first()
 
         if organization:
+            sync_auto_checkout_for_org(organization)
             employees = Employee.objects.filter(post__department__organization=organization)
         else:
             employees = Employee.objects.all()
@@ -1048,7 +1190,16 @@ class GenerateAttendanceReportAPIView(APIView):
         response['Content-Disposition'] = f'attachment; filename="attendance_report_{year}_{month}.csv"'
 
         writer = csv.writer(response)
-        writer.writerow(['Employee Name', 'Email', 'Total Present (Month)', 'Paid Leaves (Month)', 'Unpaid Leaves (Month)', 'Half Leaves (Month)', 'Total Working Hours (Month)'])
+        writer.writerow([
+            'Employee Name',
+            'Email',
+            'Total Present (Month)',
+            'Paid Leaves (Month)',
+            'Unpaid Leaves (Month)',
+            'Half Leaves (Month)',
+            'Total Working Hours (Month)',
+            'Total Overtime (Month)',
+        ])
 
         from leave_management.models import LeaveRequest
 
@@ -1058,13 +1209,20 @@ class GenerateAttendanceReportAPIView(APIView):
             unpaid_leaves = LeaveRequest.get_total_unpaid_leaves(employee, year, month)
             half_leaves = LeaveRequest.get_total_half_leaves(employee, year, month)
             
-            # Calculate total working hours in the month
-            all_attendances = Attendance.objects.filter(employee=employee)
+            # Calculate total working hours & overtime in the month
+            all_attendances = Attendance.objects.filter(employee=employee).prefetch_related('check_ins_outs')
             monthly_attendances = [a for a in all_attendances if getattr(a.date, 'year', None) == year and getattr(a.date, 'month', None) == month]
             
             total_sec = sum(a.total_working_hours[1] for a in monthly_attendances)
             h = int(total_sec // 3600)
             m = int((total_sec % 3600) // 60)
+
+            total_ot_mins = sum(
+                max((int(c.overtime_minutes or 0) for c in a.check_ins_outs.all()), default=0)
+                for a in monthly_attendances
+            )
+            ot_h, ot_m = divmod(total_ot_mins, 60)
+            ot_str = f'{ot_h}h {ot_m}m' if ot_h > 0 else f'{ot_m}m'
             
             writer.writerow([
                 str(employee),
@@ -1073,7 +1231,8 @@ class GenerateAttendanceReportAPIView(APIView):
                 paid_leaves,
                 unpaid_leaves,
                 half_leaves,
-                f'{h}h {m}m'
+                f'{h}h {m}m',
+                ot_str,
             ])
 
         return response
@@ -1301,11 +1460,27 @@ class AdminCorrectionRequestActionAPIView(APIView):
                     req_obj.requested_check_out = cout
                     req_obj.save(update_fields=['requested_check_out'])
 
+                # Compute overtime for approved correction when in Manual Check-Out mode
+                corr_ot_mins = 0
+                org_settings = OrganizationSettings.objects.filter(organization=org).first()
+                if (
+                    cout
+                    and org_settings
+                    and org_settings.checkout_mode == 'manual'
+                    and org_settings.check_out_time
+                ):
+                    corr_ot_mins = compute_overtime_minutes(
+                        cout,
+                        org_settings.check_out_time,
+                        org_settings.overtime_grace_minutes,
+                    )
+
                 # Create CheckInOut entry
                 CheckInOut.objects.create(
                     attendance=attendance,
                     check_in=cin,
                     check_out=cout,
+                    overtime_minutes=corr_ot_mins,
                 )
 
         # Notify employee

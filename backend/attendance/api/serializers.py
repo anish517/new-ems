@@ -8,7 +8,7 @@ from attendance.models import CheckInOut, Attendance, RemoteWorkPermission, Remo
 class CheckInOutSerializer(serializers.ModelSerializer):
     class Meta:
         model = CheckInOut
-        fields = ['id', 'check_in', 'check_out']
+        fields = ['id', 'check_in', 'check_out', 'is_auto_checked_out', 'overtime_minutes']
         order_by = 'id'
 
 

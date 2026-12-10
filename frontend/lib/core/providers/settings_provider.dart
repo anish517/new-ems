@@ -6,6 +6,11 @@ class OrgSettings {
   final bool enableDailyPerformance;
   final bool enableInOfficeAttendance;
   final bool enableRemoteAttendance;
+  final String checkoutMode; // 'manual' | 'auto'
+  final bool enforceCheckInWindow;
+  final String? checkInTime; // HH:MM:SS
+  final String? checkOutTime; // HH:MM:SS
+  final int overtimeGraceMinutes;
   final double? officeLatitude;
   final double? officeLongitude;
   final int allowedAttendanceRadius;
@@ -17,6 +22,11 @@ class OrgSettings {
     this.enableDailyPerformance = true,
     this.enableInOfficeAttendance = true,
     this.enableRemoteAttendance = true,
+    this.checkoutMode = 'manual',
+    this.enforceCheckInWindow = false,
+    this.checkInTime,
+    this.checkOutTime,
+    this.overtimeGraceMinutes = 10,
     this.officeLatitude,
     this.officeLongitude,
     this.allowedAttendanceRadius = 100,
@@ -30,6 +40,12 @@ class OrgSettings {
       enableDailyPerformance: json['enable_daily_performance'] ?? true,
       enableInOfficeAttendance: json['enable_in_office_attendance'] ?? true,
       enableRemoteAttendance: json['enable_remote_attendance'] ?? true,
+      checkoutMode: (json['checkout_mode'] ?? 'manual').toString(),
+      enforceCheckInWindow: json['enforce_check_in_window'] == true,
+      checkInTime: json['check_in_time']?.toString(),
+      checkOutTime: json['check_out_time']?.toString(),
+      overtimeGraceMinutes:
+          (json['overtime_grace_minutes'] as num?)?.toInt() ?? 10,
       officeLatitude: json['office_latitude'] != null
           ? double.tryParse(json['office_latitude'].toString())
           : null,

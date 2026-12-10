@@ -93,6 +93,8 @@ class CheckInOut(models.Model):
     )
     check_in = models.TimeField(null=True, blank=True)
     check_out = models.TimeField(null=True, blank=True)
+    is_auto_checked_out = models.BooleanField(default=False)
+    overtime_minutes = models.PositiveIntegerField(default=0)
 
     def __str__(self):
         return f"Check-in: {self.check_in}, Check-out: {self.check_out} for {self.attendance.date}"
@@ -197,7 +199,7 @@ class Attendance(SoftDeleteModel):
         return recent_check_in if recent_check_in else None
 
     @staticmethod
-    def check_in(employee: Employee, lat: float, lng: float, within_radius: bool, photo=None):
+    def check_in(employee: Employee, lat: float, lng: float, within_radius: bool, photo=None, now_np=None):
         """
         Handles the check-in process for an employee.
 
@@ -215,7 +217,8 @@ class Attendance(SoftDeleteModel):
         """
         organization: Organization = employee.organization
         admin_users = organization.admin_users.all()
-        today = datetime.now().date()
+        now_dt = now_np or datetime.now()
+        today = now_dt.date()
 
         # Get or create today's attendance record for the employee
         attendance, created = Attendance.objects.get_or_create(
@@ -254,7 +257,7 @@ class Attendance(SoftDeleteModel):
         # Create a new check-in record
         check_in_out = CheckInOut.objects.create(
             attendance=attendance,
-            check_in=datetime.now().time()
+            check_in=now_dt.time()
         )
 
         # Create and assign notifications
@@ -275,7 +278,7 @@ class Attendance(SoftDeleteModel):
         return check_in_out
 
     @staticmethod
-    def check_out(employee, lat, lng, within_radius, photo=None):
+    def check_out(employee, lat, lng, within_radius, photo=None, now_np=None):
         """
         Handles the check-out process for an employee.
 
@@ -293,7 +296,8 @@ class Attendance(SoftDeleteModel):
         """
         organization: Organization = employee.organization
         admin_users = organization.admin_users.all()
-        today = datetime.now().date()
+        now_dt = now_np or datetime.now()
+        today = now_dt.date()
 
         # Retrieve today's attendance for the employee
         attendance = Attendance.objects.filter(
@@ -321,7 +325,7 @@ class Attendance(SoftDeleteModel):
             raise ValueError("You must check in before checking out.")
 
         # Record the actual check-out time
-        current_time = datetime.now().time()
+        current_time = now_dt.time()
         check_in_out.check_out = current_time
         check_in_out.save()
 

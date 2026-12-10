@@ -533,12 +533,21 @@ class OrganizationSettingsView(RetrieveUpdateDestroyAPIView):
             raise NotFound(detail="No organization found.")
 
         settings, _ = OrganizationSettings.objects.get_or_create(organization=org)
+        updated_fields = []
         if (settings.office_latitude is None or settings.office_longitude is None) and org.address.exists():
             addr = org.address.filter(primary=True).first() or org.address.first()
             if addr and (addr.latitude != 0 or addr.longitude != 0):
                 settings.office_latitude = addr.latitude
                 settings.office_longitude = addr.longitude
-                settings.save(update_fields=['office_latitude', 'office_longitude'])
+                updated_fields.extend(['office_latitude', 'office_longitude'])
+        if settings.check_in_time is None and org.opening_time is not None:
+            settings.check_in_time = org.opening_time
+            updated_fields.append('check_in_time')
+        if settings.check_out_time is None and org.closing_time is not None:
+            settings.check_out_time = org.closing_time
+            updated_fields.append('check_out_time')
+        if updated_fields:
+            settings.save(update_fields=updated_fields)
         return settings
 
     def _ensure_settings_admin(self, user):
@@ -553,7 +562,30 @@ class OrganizationSettingsView(RetrieveUpdateDestroyAPIView):
 
     def perform_update(self, serializer):
         self._ensure_settings_admin(self.request.user)
+        prev_mode = serializer.instance.checkout_mode if serializer.instance else 'manual'
         instance = serializer.save()
+
+        # Maintain auto_checkout_enabled_since so Auto Check-Out never retroactively closes older sessions
+        if instance.checkout_mode == 'auto' and (prev_mode != 'auto' or instance.auto_checkout_enabled_since is None):
+            import nepali_datetime
+            instance.auto_checkout_enabled_since = nepali_datetime.date.today()
+            instance.save(update_fields=['auto_checkout_enabled_since'])
+        elif instance.checkout_mode != 'auto' and instance.auto_checkout_enabled_since is not None:
+            instance.auto_checkout_enabled_since = None
+            instance.save(update_fields=['auto_checkout_enabled_since'])
+
+        # Sync shift times to Organization.opening_time / closing_time for expected monthly hours
+        org = instance.organization
+        org_update_fields = []
+        if instance.check_in_time != org.opening_time:
+            org.opening_time = instance.check_in_time
+            org_update_fields.append('opening_time')
+        if instance.check_out_time != org.closing_time:
+            org.closing_time = instance.check_out_time
+            org_update_fields.append('closing_time')
+        if org_update_fields:
+            org.save(update_fields=org_update_fields)
+
         if instance.office_latitude is not None and instance.office_longitude is not None:
             # Sync to primary OrganizationAddress as well
             OrganizationAddress.objects.update_or_create(

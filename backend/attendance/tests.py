@@ -710,8 +710,8 @@ class MultiSessionTodayStatusTests(TestCase):
         self.assertEqual(
             records[0]['history'],
             [
-                {'in': '10:00:00', 'out': '17:00:00'},
-                {'in': '17:05:00', 'out': None},
+                {'in': '10:00:00', 'out': '17:00:00', 'is_auto_checked_out': False, 'overtime_minutes': 0},
+                {'in': '17:05:00', 'out': None, 'is_auto_checked_out': False, 'overtime_minutes': 0},
             ],
         )
 
@@ -1061,6 +1061,328 @@ class DateBoundRemoteWorkTests(TestCase):
         })
         self.assertEqual(ci_res.status_code, status.HTTP_200_OK)
         self.assertTrue(ci_res.data['is_remote'])
+
+
+class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
+    """
+    Tests for Shift Schedule Window, Auto vs. Manual Check-Out Mode, and Overtime (+10 min grace):
+    1. OrganizationSettings validation & Organization.opening_time/closing_time sync
+    2. Check-In time window enforcement (both In-Office & Remote/WFH)
+    3. Manual Check-Out & Overtime (+10m grace boundary, total time counted from check_out_time, CSV report)
+    4. Auto Check-Out (early manual checkout allowed, management command + deterministic fallback, historical guard)
+    5. Admin-approved Correction Request bypasses live shift window & computes overtime
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="Schedule Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Operations")
+        self.post = Post.objects.create(department=self.dept, title="Specialist")
+
+        self.admin_user = Account.objects.create(
+            email="sched.admin@test.com", first_name="Sched", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="sched.emp@test.com", first_name="Sched", last_name="Emp"
+        )
+        self.emp = Employee.objects.create(user=self.emp_user, post=self.post)
+
+        self.office_lat, self.office_lng = 27.7042, 85.3067
+        self.home_lat, self.home_lng = 27.7215, 85.3206
+
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=self.office_lat,
+            office_longitude=self.office_lng,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+            checkout_mode='manual',
+            enforce_check_in_window=False,
+            overtime_grace_minutes=10,
+        )
+
+    def test_settings_validation_and_org_time_sync(self):
+        """Settings API validates required times, ordering, and syncs Organization.opening/closing_time."""
+        self.client.force_authenticate(user=self.admin_user)
+
+        # Enforce check-in window without times -> 400
+        res_no_times = self.client.patch('/api/organization/settings/', {
+            'enforce_check_in_window': True,
+        })
+        self.assertEqual(res_no_times.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Auto check-out without check_out_time -> 400
+        res_auto_no_time = self.client.patch('/api/organization/settings/', {
+            'checkout_mode': 'auto',
+        })
+        self.assertEqual(res_auto_no_time.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # check_out_time <= check_in_time -> 400
+        res_reversed = self.client.patch('/api/organization/settings/', {
+            'check_in_time': '17:00:00',
+            'check_out_time': '09:00:00',
+        })
+        self.assertEqual(res_reversed.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid save syncs opening_time/closing_time & stamps auto_checkout_enabled_since when auto
+        res_ok = self.client.patch('/api/organization/settings/', {
+            'checkout_mode': 'auto',
+            'enforce_check_in_window': True,
+            'check_in_time': '09:00:00',
+            'check_out_time': '17:00:00',
+            'overtime_grace_minutes': 10,
+        })
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.org.refresh_from_db()
+        self.org_settings.refresh_from_db()
+        self.assertEqual(self.org.opening_time, time(9, 0))
+        self.assertEqual(self.org.closing_time, time(17, 0))
+        self.assertIsNotNone(self.org_settings.auto_checkout_enabled_since)
+
+    def test_check_in_window_enforced_for_in_office_and_wfh(self):
+        """Check-In is blocked before check_in_time and after check_out_time for both In-Office & WFH."""
+        import nepali_datetime
+        from unittest.mock import patch
+
+        self.org_settings.enforce_check_in_window = True
+        self.org_settings.check_in_time = time(9, 0)
+        self.org_settings.check_out_time = time(17, 0)
+        self.org_settings.save()
+
+        # Also grant active permanent WFH to test WFH enforcement
+        RemoteWorkPermission.objects.update_or_create(
+            employee=self.emp,
+            defaults={
+                'is_allowed': True,
+                'remote_lat': self.home_lat,
+                'remote_lng': self.home_lng,
+            },
+        )
+
+        self.client.force_authenticate(user=self.emp_user)
+        real_ndt = nepali_datetime.datetime
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            # 08:45 AM (In-Office) -> 403
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 8, 45, 0)
+            res_early = self.client.post('/api/attendance/check-in/', {
+                'latitude': self.office_lat,
+                'longitude': self.office_lng,
+            })
+            self.assertEqual(res_early.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertIn('09:00 am', res_early.data['error'].lower())
+
+            # 08:45 AM (Remote/WFH) -> 403 as well
+            res_early_wfh = self.client.post('/api/attendance/check-in/', {
+                'latitude': self.home_lat,
+                'longitude': self.home_lng,
+            })
+            self.assertEqual(res_early_wfh.status_code, status.HTTP_403_FORBIDDEN)
+
+            # 17:15 PM -> 403
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 17, 15, 0)
+            res_late = self.client.post('/api/attendance/check-in/', {
+                'latitude': self.office_lat,
+                'longitude': self.office_lng,
+            })
+            self.assertEqual(res_late.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertIn('05:00 pm', res_late.data['error'].lower())
+
+            # 09:30 AM (Remote/WFH within window) -> 200 OK
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 9, 30, 0)
+            res_ok = self.client.post('/api/attendance/check-in/', {
+                'latitude': self.home_lat,
+                'longitude': self.home_lng,
+            })
+            self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+            self.assertTrue(res_ok.data['is_remote'])
+
+    def test_manual_checkout_overtime_grace_and_csv_export(self):
+        """Checkout <= check_out_time + 10m has 0 OT; > 10m counts total minutes past check_out_time."""
+        import nepali_datetime
+        from unittest.mock import patch
+
+        self.org_settings.checkout_mode = 'manual'
+        self.org_settings.enforce_check_in_window = True
+        self.org_settings.check_in_time = time(9, 0)
+        self.org_settings.check_out_time = time(17, 0)
+        self.org_settings.overtime_grace_minutes = 10
+        self.org_settings.save()
+
+        self.client.force_authenticate(user=self.emp_user)
+        real_ndt = nepali_datetime.datetime
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            # Day 1: checkout at 17:09 -> within 10m grace -> no OT
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 9, 15, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 17, 9, 0)
+            co_grace = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co_grace.status_code, status.HTTP_200_OK)
+            self.assertFalse(co_grace.data['is_overtime'])
+            self.assertEqual(co_grace.data['overtime_minutes'], 0)
+
+            # Day 2: checkout at exact 17:10:00 boundary -> still within grace -> no OT
+            mock_dt.now.return_value = real_ndt(2083, 8, 21, 9, 5, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 21, 17, 10, 0)
+            co_boundary = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co_boundary.status_code, status.HTTP_200_OK)
+            self.assertFalse(co_boundary.data['is_overtime'])
+            self.assertEqual(co_boundary.data['overtime_minutes'], 0)
+
+            # Day 3: checkout at 17:25:00 -> +25m OT (counted from 17:00)
+            mock_dt.now.return_value = real_ndt(2083, 8, 22, 9, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 22, 17, 25, 0)
+            co_ot = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co_ot.status_code, status.HTTP_200_OK)
+            self.assertTrue(co_ot.data['is_overtime'])
+            self.assertEqual(co_ot.data['overtime_minutes'], 25)
+            self.assertEqual(co_ot.data['overtime_label'], '+25m OT')
+
+            # today-status reflects overtime
+            status_res = self.client.get('/api/attendance/today-status/')
+            self.assertTrue(status_res.data['is_overtime_today'])
+            self.assertEqual(status_res.data['overtime_minutes_today'], 25)
+            self.assertEqual(status_res.data['overtime_label_today'], '+25m OT')
+
+            # list endpoint includes overtime badge fields
+            list_res = self.client.get(f'/api/attendance/list/?employee={self.emp.id}')
+            by_date = {r['date']: r for r in list_res.data['results']}
+            self.assertTrue(by_date['2083-08-22']['is_overtime'])
+            self.assertEqual(by_date['2083-08-22']['overtime_minutes'], 25)
+            self.assertFalse(by_date['2083-08-21']['is_overtime'])
+
+        # CSV export includes Total Overtime (Month)
+        self.client.force_authenticate(user=self.admin_user)
+        csv_res = self.client.get('/api/attendance/generate-report/?year=2083&month=8')
+        self.assertEqual(csv_res.status_code, status.HTTP_200_OK)
+        csv_text = csv_res.content.decode('utf-8')
+        self.assertIn('Total Overtime (Month)', csv_text)
+        self.assertIn('25m', csv_text)
+
+    def test_auto_checkout_command_fallback_and_historical_guard(self):
+        """Auto mode allows early manual checkout, closes past-shift sessions via command & fallback, and preserves older history."""
+        import nepali_datetime
+        from unittest.mock import patch
+        from django.core.management import call_command
+
+        day_before_enable = nepali_date(2083, 8, 18)
+        enabled_day = nepali_date(2083, 8, 20)
+        next_day = nepali_date(2083, 8, 21)
+
+        # Pre-feature forgotten session (before auto_checkout_enabled_since) must stay untouched
+        old_att = Attendance.objects.create(
+            organization=self.org, employee=self.emp, date=day_before_enable, is_remote=False
+        )
+        old_cio = CheckInOut.objects.create(attendance=old_att, check_in=time(9, 0), check_out=None)
+
+        self.org_settings.checkout_mode = 'auto'
+        self.org_settings.enforce_check_in_window = True
+        self.org_settings.check_in_time = time(9, 0)
+        self.org_settings.check_out_time = time(17, 0)
+        self.org_settings.auto_checkout_enabled_since = enabled_day
+        self.org_settings.save()
+
+        self.client.force_authenticate(user=self.emp_user)
+        real_ndt = nepali_datetime.datetime
+
+        # 1. Early manual checkout at 13:00 still works cleanly
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 9, 10, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 13, 0, 0)
+            early_co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(early_co.status_code, status.HTTP_200_OK)
+            self.assertFalse(early_co.data['is_auto_checked_out'])
+
+            # Check back in at 14:00 and leave session open past 17:00
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 14, 0, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+        # 2. Management command closes open session at exact 17:00:00 (no app open required)
+        with patch('attendance.schedule_utils.nepali_datetime.datetime') as mock_util_dt:
+            mock_util_dt.now.return_value = real_ndt(2083, 8, 20, 17, 5, 0)
+            call_command('process_auto_checkout')
+
+        day_att = Attendance.objects.get(employee=self.emp, date=enabled_day)
+        last_cio = day_att.check_ins_outs.order_by('id').last()
+        self.assertEqual(last_cio.check_out, time(17, 0))
+        self.assertTrue(last_cio.is_auto_checked_out)
+        self.assertEqual(last_cio.overtime_minutes, 0)
+
+        # Pre-feature historical session was NOT overwritten
+        old_cio.refresh_from_db()
+        self.assertIsNone(old_cio.check_out)
+        self.assertFalse(old_cio.is_auto_checked_out)
+
+        # 3. Deterministic fallback on today-status closes open session after 17:00 even without cron
+        next_att = Attendance.objects.create(
+            organization=self.org, employee=self.emp, date=next_day, is_remote=False
+        )
+        next_cio = CheckInOut.objects.create(attendance=next_att, check_in=time(9, 30), check_out=None)
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 8, 21, 17, 15, 0)
+            st_res = self.client.get('/api/attendance/today-status/')
+            self.assertEqual(st_res.status_code, status.HTTP_200_OK)
+            self.assertFalse(st_res.data['is_checked_in'])
+            self.assertTrue(st_res.data['is_auto_checked_out_today'])
+
+        next_cio.refresh_from_db()
+        self.assertEqual(next_cio.check_out, time(17, 0))
+        self.assertTrue(next_cio.is_auto_checked_out)
+
+    def test_correction_request_bypasses_live_window_and_calculates_overtime(self):
+        """Admin-approved correction request succeeds even outside live shift hours and computes OT."""
+        self.org_settings.checkout_mode = 'manual'
+        self.org_settings.enforce_check_in_window = True
+        self.org_settings.check_in_time = time(9, 0)
+        self.org_settings.check_out_time = time(17, 0)
+        self.org_settings.overtime_grace_minutes = 10
+        self.org_settings.save()
+
+        self.client.force_authenticate(user=self.emp_user)
+        req_res = self.client.post('/api/attendance/correction-requests/', {
+            'requested_date': '2083-08-15',
+            'requested_check_in': '09:00:00',
+            'requested_check_out': '17:30:00',
+            'reason': 'Worked late on release deployment',
+        })
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        corr_id = req_res.data['id']
+
+        self.client.force_authenticate(user=self.admin_user)
+        approve_res = self.client.patch(f'/api/attendance/correction-requests/{corr_id}/action/', {
+            'status': 'approved',
+        })
+        self.assertEqual(approve_res.status_code, status.HTTP_200_OK)
+
+        att = Attendance.objects.get(employee=self.emp, date=nepali_date(2083, 8, 15))
+        cio = att.check_ins_outs.first()
+        self.assertEqual(cio.overtime_minutes, 30)
+
 
 
 

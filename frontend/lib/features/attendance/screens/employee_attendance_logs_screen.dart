@@ -52,6 +52,7 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
   bool _loading = true;
   int _daysPresent = 0;
   double _totalHours = 0;
+  int _totalOvertimeMinutes = 0;
   DateTime _logsFetchedAt = DateTime.now();
 
   @override
@@ -72,11 +73,13 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
 
       final days = all.where((l) => l['check_in_time'] != null).length;
       final hours = all.fold<double>(0, (sum, l) => sum + ((l['total_hours'] ?? 0) as num).toDouble());
+      final otMins = all.fold<int>(0, (sum, l) => sum + ((l['overtime_minutes'] ?? 0) as num).toInt());
 
       setState(() {
         _logs = all;
         _daysPresent = days;
         _totalHours = hours;
+        _totalOvertimeMinutes = otMins;
         _logsFetchedAt = DateTime.now();
         _loading = false;
       });
@@ -118,7 +121,9 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
               Divider(color: context.border),
               const SizedBox(height: 10),
 
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -131,7 +136,6 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                       style: const TextStyle(color: AppColors.success, fontWeight: FontWeight.w800, fontSize: 12),
                     ),
                   ),
-                  const SizedBox(width: 10),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
@@ -143,6 +147,45 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                       style: const TextStyle(color: AppColors.error, fontWeight: FontWeight.w800, fontSize: 12),
                     ),
                   ),
+                  if (log['is_overtime'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD97706).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Iconsax.timer_1, size: 13, color: Color(0xFFD97706)),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Overtime ${(log['overtime_label'] ?? '').toString().isNotEmpty ? log['overtime_label'] : '+${log['overtime_minutes'] ?? 0}m OT'}',
+                            style: const TextStyle(color: Color(0xFFD97706), fontWeight: FontWeight.w800, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (log['is_auto_checked_out'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Iconsax.autobrightness, size: 13, color: AppColors.primary),
+                          SizedBox(width: 5),
+                          Text(
+                            'Auto Checked Out',
+                            style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w800, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 18),
@@ -440,11 +483,19 @@ class _EmployeeAttendanceLogsScreenState extends ConsumerState<EmployeeAttendanc
                             children: [
                               Text(widget.employeeName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 17)),
                               const SizedBox(height: 8),
-                              Row(
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 6,
                                 children: [
                                   _SummaryChip(icon: Iconsax.calendar_tick, label: '$_daysPresent Days Present'),
-                                  const SizedBox(width: 10),
                                   _SummaryChip(icon: Iconsax.clock, label: '${_totalHours.toStringAsFixed(1)}h Total Worked'),
+                                  if (_totalOvertimeMinutes > 0)
+                                    _SummaryChip(
+                                      icon: Iconsax.timer_1,
+                                      label: _totalOvertimeMinutes >= 60
+                                          ? 'OT: ${_totalOvertimeMinutes ~/ 60}h ${_totalOvertimeMinutes % 60}m'
+                                          : 'OT: ${_totalOvertimeMinutes}m',
+                                    ),
                                 ],
                               ),
                             ],
@@ -535,6 +586,12 @@ class _AttendanceLogTile extends StatelessWidget {
     final checkedIn = log['check_in_time'] != null;
     final checkedOut = log['check_out_time'] != null;
     final isRemote = log['is_remote'] == true;
+    final isOvertime = log['is_overtime'] == true;
+    final int overtimeMinutes = ((log['overtime_minutes'] ?? 0) as num).toInt();
+    final String overtimeLabel = (log['overtime_label'] ?? '').toString().isNotEmpty
+        ? log['overtime_label'].toString()
+        : '+${overtimeMinutes}m OT';
+    final isAutoCheckedOut = log['is_auto_checked_out'] == true;
     final isActiveToday = log['is_active_today'] == true;
     final hasOpenSession =
         log['has_open_session'] == true || (checkedIn && !checkedOut);
@@ -623,6 +680,34 @@ class _AttendanceLogTile extends StatelessWidget {
                       Text('${hours.toStringAsFixed(1)}h',
                           style: const TextStyle(
                               fontWeight: FontWeight.w900, fontSize: 16)),
+                    if (isOvertime)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD97706).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Iconsax.timer_1, size: 11, color: Color(0xFFD97706)),
+                            const SizedBox(width: 3),
+                            Text('Overtime $overtimeLabel', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFFD97706))),
+                          ],
+                        ),
+                      ),
+                    if (isAutoCheckedOut)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('Auto Out', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppColors.primary)),
+                      ),
                     if (isRemote)
                       Container(
                         margin: const EdgeInsets.only(top: 4),

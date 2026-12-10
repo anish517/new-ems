@@ -458,6 +458,11 @@ class OrganizationFile(models.Model):
 
 class OrganizationSettings(models.Model):
     """Centralized settings for each organization — geolocation, attendance rules."""
+    CHECKOUT_MODE_CHOICES = (
+        ("manual", "Manual Check-Out"),
+        ("auto", "Auto Check-Out"),
+    )
+
     organization = models.OneToOneField(
         Organization, on_delete=models.CASCADE, related_name="settings"
     )
@@ -469,6 +474,37 @@ class OrganizationSettings(models.Model):
     # Attendance toggles
     enable_in_office_attendance = models.BooleanField(default=True)
     enable_remote_attendance = models.BooleanField(default=True)
+
+    # Shift schedule, check-out mode & overtime policy
+    checkout_mode = models.CharField(
+        max_length=16,
+        choices=CHECKOUT_MODE_CHOICES,
+        default="manual",
+        help_text="Manual Check-Out (supports Overtime) or Auto Check-Out at shift end",
+    )
+    enforce_check_in_window = models.BooleanField(
+        default=False,
+        help_text="When enabled, employees can only check in between Check-In Time and Check-Out Time",
+    )
+    check_in_time = models.TimeField(
+        null=True,
+        blank=True,
+        help_text="Scheduled shift check-in time (start of allowed check-in window)",
+    )
+    check_out_time = models.TimeField(
+        null=True,
+        blank=True,
+        help_text="Scheduled shift check-out time (end of check-in window & auto-checkout / overtime baseline)",
+    )
+    overtime_grace_minutes = models.PositiveIntegerField(
+        default=10,
+        help_text="Minutes past Check-Out Time before manual checkout is flagged as Overtime",
+    )
+    auto_checkout_enabled_since = NepaliDateField(
+        null=True,
+        blank=True,
+        help_text="Nepali date when Auto Check-Out was enabled (prevents retroactively closing older sessions)",
+    )
 
     # Performance feature toggle
     enable_daily_performance = models.BooleanField(default=True, verbose_name="Enable Daily Performance")
