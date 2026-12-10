@@ -1,0 +1,13 @@
+# /etc/systemd/system/ems-autocheckout.service  (triggered by ems-autocheckout.timer)
+# Processes Auto Check-Out for organizations with checkout_mode='auto' (and auto-closes
+# any still-open WorkActivityLog breaks) without requiring any user to open the app.
+[Unit]
+Description=OmWay EMS attendance automatic check-out processor
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=omway
+Group=www-data
+WorkingDirectory=/srv/ems/app
+ExecStart=/srv/ems/venv/bin/python manage.py process_auto_checkout
