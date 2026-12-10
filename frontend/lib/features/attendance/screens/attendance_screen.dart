@@ -351,7 +351,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _statusFetchedAt = DateTime.now();
         _lastAction = 'Auto checked in at $_checkInTime';
       });
-      _showSnack('✅ Auto checked-in — welcome!', AppColors.success);
+      _showSnack('Auto checked-in — welcome!', AppColors.success);
       await _loadTodayStatus();
       await _loadStats();
       await _loadDailyHistory();
@@ -504,7 +504,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         }
         _statusFetchedAt = DateTime.now();
       });
-      _showSnack('✅ Ended $label (${mins}m logged)', AppColors.success);
+      _showSnack('Ended $label (${mins}m logged)', AppColors.success);
       await _loadDailyHistory();
     } catch (e) {
       if (mounted) {
@@ -672,11 +672,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         },
       );
       _showSnack(
-          '✅ Remote work request submitted for ${_formatBsRange(fromDate, toDate)}! Awaiting admin approval.',
+          'Remote work request submitted for ${_formatBsRange(fromDate, toDate)}! Awaiting admin approval.',
           AppColors.success);
       await _loadMyRemoteStatus();
     } catch (e) {
-      _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
     }
   }
 
@@ -878,10 +878,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         '${AppConstants.attendanceBase}/remote-requests/$id/action/',
         data: {'status': action},
       );
-      _showSnack('✅ Request $action successfully!', AppColors.success);
+      _showSnack('Request $action successfully!', AppColors.success);
       _loadRemoteList();
     } catch (e) {
-      _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
     }
   }
 
@@ -1093,10 +1093,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           'reason': reason,
         },
       );
-      _showSnack('✅ Correction request submitted!', AppColors.success);
+      _showSnack('Correction request submitted!', AppColors.success);
       _loadMyCorrectionRequests();
     } catch (e) {
-      _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
     }
   }
 
@@ -1107,10 +1107,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         '${AppConstants.attendanceBase}/correction-requests/$id/action/',
         data: {'status': action, 'admin_note': adminNote},
       );
-      _showSnack('✅ Request $action!', AppColors.success);
+      _showSnack('Request $action!', AppColors.success);
       _loadPendingCorrections();
     } catch (e) {
-      _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
     }
   }
 
@@ -1758,7 +1758,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                                 lngCtrl.text = pos.longitude.toString();
                               } catch (e) {
                                 _showSnack(
-                                    '❌ ${e.toString().replaceAll('Exception: ', '')}',
+                                    e.toString().replaceAll('Exception: ', ''),
                                     AppColors.error);
                               } finally {
                                 setDialogState(() => fetchingGps = false);
@@ -2001,12 +2001,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       '${AppConstants.attendanceBase}/remote-work-permission/set/$employeeId/',
                       data: payload,
                     );
-                    _showSnack('✅ Remote work permission saved for $employeeName!',
+                    _showSnack('Remote work permission saved for $employeeName!',
                         AppColors.success);
                     _loadRemoteList();
                   } catch (e) {
                     _showSnack(
-                        '❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+                        ApiService.getErrorMessage(e), AppColors.error);
                   }
                 },
                 icon: const Icon(Iconsax.tick_circle,
@@ -2034,10 +2034,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       await ApiService().delete(
         '${AppConstants.attendanceBase}/remote-work-permission/set/$employeeId/',
       );
-      _showSnack('✅ Remote access revoked', AppColors.success);
+      _showSnack('Remote access revoked', AppColors.success);
       _loadRemoteList();
     } catch (e) {
-      _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
     }
   }
 
@@ -2135,7 +2135,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _statusFetchedAt = DateTime.now();
         _lastAction = 'Checked in at $_checkInTime';
       });
-      _showSnack('✅ Checked in successfully!', AppColors.success);
+      _showSnack('Checked in successfully!', AppColors.success);
       await _loadTodayStatus();
       await _loadStats();
       await _loadDailyHistory();
@@ -2169,7 +2169,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           AppColors.warning,
         );
       } else {
-        _showSnack('❌ $msg', AppColors.error);
+        _showSnack(msg, AppColors.error);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -2233,8 +2233,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       });
       _showSnack(
         isOt && otLabel.isNotEmpty
-            ? '✅ Checked out successfully! Overtime recorded ($otLabel)'
-            : '✅ Checked out successfully!',
+            ? 'Checked out successfully! Overtime recorded ($otLabel)'
+            : 'Checked out successfully!',
         isOt ? const Color(0xFFD97706) : AppColors.success,
       );
       await _loadTodayStatus();
@@ -2264,7 +2264,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           AppColors.warning,
         );
       } else {
-        _showSnack('❌ $msg', AppColors.error);
+        _showSnack(msg, AppColors.error);
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -2273,9 +2273,19 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
   void _showSnack(String msg, Color color) {
     if (!mounted) return;
+    final cleanMsg = msg.replaceFirst(RegExp(r'^[✅❌]\s*'), '');
+    final icon = color == AppColors.success
+        ? Iconsax.verify
+        : (color == AppColors.error ? Iconsax.slash : Iconsax.info_circle);
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(msg),
+      content: Row(
+        children: [
+          Icon(icon, color: Colors.white, size: 18),
+          const SizedBox(width: 10),
+          Expanded(child: Text(cleanMsg)),
+        ],
+      ),
       backgroundColor: color,
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2297,13 +2307,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _officeLngCtrl.text = pos.longitude.toStringAsFixed(7);
         });
       }
-      _showSnack('✅ Office Location geofence configured successfully!',
+      _showSnack('Office Location geofence configured successfully!',
           AppColors.success);
       // Reload settings from server to ensure full sync
       await _loadGeofenceSettings();
     } catch (e) {
       _showSnack(
-          '❌ Failed to set office location: ${ApiService.getErrorMessage(e)}',
+          'Failed to set office location: ${ApiService.getErrorMessage(e)}',
           AppColors.error);
     } finally {
       if (mounted) setState(() => _isLoading = false);

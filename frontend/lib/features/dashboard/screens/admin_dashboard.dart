@@ -393,8 +393,8 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
               ? 'Half Day'
               : (isSickLeave
                   ? (isInitialApproved
-                      ? '📋 Sick (Initial Approved)'
-                      : '⏳ Sick (Pending Initial)')
+                      ? 'Sick (Initial Approved)'
+                      : 'Sick (Pending Initial)')
                   : (rawTypeName.isNotEmpty
                       ? rawTypeName
                       : (isPaid ? 'Paid Leave' : 'Unpaid Leave')));

@@ -1377,13 +1377,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                           .withValues(alpha: 0.15),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
-                                    child: const Text(
-                                      '⏳ Change Pending Review',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.warning,
-                                      ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Iconsax.timer_1,
+                                            size: 13, color: AppColors.warning),
+                                        SizedBox(width: 5),
+                                        Text(
+                                          'Change Pending Review',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.warning,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -1697,7 +1705,7 @@ class _ContactFieldTile extends StatelessWidget {
                 if (hasPending) ...[
                   const SizedBox(height: 2),
                   Text(
-                    '⏳ Pending: ${pending.first['new_value']}',
+                    'Pending: ${pending.first['new_value']}',
                     style: const TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
