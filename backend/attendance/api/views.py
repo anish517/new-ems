@@ -227,10 +227,9 @@ class CheckIn(APIView):
 
         # ── Check remote work permission (individual) ─────────────────────────
         remote_work_permission = RemoteWorkPermission.objects.filter(
-            employee=request.user.employee, is_allowed=True
+            employee=request.user.employee
         ).first()
-
-        has_individual_remote = remote_work_permission is not None
+        remote_status = remote_work_permission.get_status() if remote_work_permission else 'inactive'
 
         # ── Compute whether within office radius ──────────────────────────────
         within_organization_radius = is_within_radius(
@@ -253,8 +252,27 @@ class CheckIn(APIView):
                 return Response(
                     {'error': 'Remote attendance is currently disabled by your admin.'},
                     status=status.HTTP_403_FORBIDDEN)
-            # Global remote is on — check individual permission
-            if not has_individual_remote:
+            # Global remote is on — check individual permission status & window
+            if remote_status == 'scheduled' and remote_work_permission:
+                return Response(
+                    {
+                        'error': (
+                            f'Your remote work approval is scheduled for '
+                            f'{remote_work_permission.from_date} to {remote_work_permission.to_date} '
+                            f'and is not active today.'
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN)
+            if remote_status == 'expired' and remote_work_permission:
+                return Response(
+                    {
+                        'error': (
+                            f'Your remote work permission expired on '
+                            f'{remote_work_permission.to_date} and has been automatically revoked.'
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN)
+            if remote_status != 'active' or not remote_work_permission:
                 return Response(
                     {'error': 'You are not within the office radius. Contact your admin to enable remote work.'},
                     status=status.HTTP_403_FORBIDDEN)
@@ -326,10 +344,9 @@ class CheckOut(APIView):
 
         # ── Check remote work permission (individual) ─────────────────────────
         remote_work_permission = RemoteWorkPermission.objects.filter(
-            employee=request.user.employee, is_allowed=True
+            employee=request.user.employee
         ).first()
-
-        has_individual_remote = remote_work_permission is not None
+        remote_status = remote_work_permission.get_status() if remote_work_permission else 'inactive'
 
         within_organization_radius = is_within_radius(
             current_lat=user_lat, current_lng=user_lng,
@@ -342,7 +359,26 @@ class CheckOut(APIView):
                 return Response(
                     {'error': 'Remote attendance is currently disabled by your admin.'},
                     status=status.HTTP_403_FORBIDDEN)
-            if not has_individual_remote:
+            if remote_status == 'scheduled' and remote_work_permission:
+                return Response(
+                    {
+                        'error': (
+                            f'Your remote work approval is scheduled for '
+                            f'{remote_work_permission.from_date} to {remote_work_permission.to_date} '
+                            f'and is not active today.'
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN)
+            if remote_status == 'expired' and remote_work_permission:
+                return Response(
+                    {
+                        'error': (
+                            f'Your remote work permission expired on '
+                            f'{remote_work_permission.to_date} and has been automatically revoked.'
+                        )
+                    },
+                    status=status.HTTP_403_FORBIDDEN)
+            if remote_status != 'active' or not remote_work_permission:
                 return Response(
                     {'error': 'You are not within the office radius. Contact your admin to enable remote work.'},
                     status=status.HTTP_403_FORBIDDEN)
@@ -816,14 +852,19 @@ class RemoteWorkPermissionListAPIView(APIView):
         employees = Employee.objects.filter(post__department__organization=organization)
         result = []
         for emp in employees:
-            perm = getattr(emp, 'remote_work_permission', None)
-            has_perm = perm is not None and perm.is_allowed
+            perm = RemoteWorkPermission.objects.filter(employee=emp).first()
+            r_status = perm.get_status() if perm else 'inactive'
+            has_perm = r_status == 'active'
+            show_coords = r_status in ('active', 'scheduled') and perm is not None
             result.append({
                 'employee_id': emp.id,
                 'employee_name': emp.user.full_name if emp.user else '',
                 'has_remote_permission': has_perm,
-                'remote_lat': perm.remote_lat if has_perm else None,
-                'remote_lng': perm.remote_lng if has_perm else None,
+                'remote_status': r_status,
+                'remote_lat': perm.remote_lat if show_coords else None,
+                'remote_lng': perm.remote_lng if show_coords else None,
+                'from_date': str(perm.from_date) if (show_coords and perm.from_date) else None,
+                'to_date': str(perm.to_date) if (show_coords and perm.to_date) else None,
             })
         return Response(result)
 
@@ -842,6 +883,15 @@ class AdminSetRemoteWorkPermissionAPIView(APIView):
                 from organization.models import Organization
                 org = Organization.objects.first()
         return org
+
+    def _parse_optional_bs_date(self, raw_val, label):
+        if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
+            return None
+        parts = str(raw_val).strip().replace('/', '-').split('-')
+        if len(parts) != 3:
+            raise ValueError(f'Invalid {label} format. Expected YYYY-MM-DD (B.S.).')
+        y, m, d = map(int, parts)
+        return nepali_datetime.date(y, m, d)
 
     def post(self, request, employee_id):
         org = self._get_org(request)
@@ -868,9 +918,30 @@ class AdminSetRemoteWorkPermissionAPIView(APIView):
             return Response({'error': 'Valid non-zero GPS coordinates are required.'},
                             status=status.HTTP_400_BAD_REQUEST)
 
+        try:
+            from_date = self._parse_optional_bs_date(request.data.get('from_date'), 'From Date')
+            to_date = self._parse_optional_bs_date(request.data.get('to_date'), 'To Date')
+        except ValueError as ve:
+            return Response({'error': str(ve)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if (from_date and not to_date) or (to_date and not from_date):
+            return Response(
+                {'error': 'Provide both From Date and To Date for date-bound WFH, or leave both empty for permanent WFH.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if from_date and to_date:
+            if to_date < from_date:
+                return Response({'error': 'To Date cannot be earlier than From Date.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            if to_date < nepali_datetime.date.today():
+                return Response({'error': 'To Date cannot be in the past.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+
         perm, _ = RemoteWorkPermission.objects.get_or_create(employee=employee)
         perm.remote_lat = lat_f
         perm.remote_lng = lng_f
+        perm.from_date = from_date
+        perm.to_date = to_date
         perm.is_allowed = True
         perm.save()
         return Response(RemoteWorkPermissionSerializer(perm).data)
@@ -892,11 +963,9 @@ class MyRemoteWorkPermissionAPIView(APIView):
     def get(self, request):
         employee = getattr(request.user, 'employee', None)
         perm = RemoteWorkPermission.objects.filter(employee=employee).first() if employee else None
-        has_perm = bool(
-            perm is not None
-            and perm.is_allowed
-            and (perm.remote_lat or perm.remote_lng)
-        )
+        r_status = perm.get_status() if perm else 'inactive'
+        has_perm = r_status == 'active'
+        show_window = r_status in ('active', 'scheduled') and perm is not None
 
         pending_req = None
         if employee:
@@ -910,14 +979,19 @@ class MyRemoteWorkPermissionAPIView(APIView):
                     'id': pending_obj.id,
                     'latitude': pending_obj.latitude,
                     'longitude': pending_obj.longitude,
+                    'from_date': str(pending_obj.from_date) if pending_obj.from_date else None,
+                    'to_date': str(pending_obj.to_date) if pending_obj.to_date else None,
                     'reason': pending_obj.reason,
                     'created_at': pending_obj.created_at,
                 }
 
         return Response({
             'has_remote_permission': has_perm,
-            'remote_lat': perm.remote_lat if has_perm else None,
-            'remote_lng': perm.remote_lng if has_perm else None,
+            'remote_status': r_status,
+            'remote_lat': perm.remote_lat if show_window else None,
+            'remote_lng': perm.remote_lng if show_window else None,
+            'from_date': str(perm.from_date) if (show_window and perm.from_date) else None,
+            'to_date': str(perm.to_date) if (show_window and perm.to_date) else None,
             'has_pending_request': pending_req is not None,
             'pending_request': pending_req,
         })
@@ -1045,10 +1119,21 @@ class RemoteWorkRequestListCreateAPIView(APIView):
         except Exception:
             return Response({"error": "No employee profile."}, status=status.HTTP_400_BAD_REQUEST)
         
+        if RemoteWorkRequest.objects.filter(employee=employee, status='pending').exists():
+            return Response(
+                {"error": "You already have a pending remote work request awaiting admin approval."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = RemoteWorkRequestSerializer(data=request.data)
         if serializer.is_valid():
             req_obj = serializer.save(employee=employee, status='pending')
-            
+            date_window = (
+                f" ({req_obj.from_date} to {req_obj.to_date})"
+                if req_obj.from_date and req_obj.to_date
+                else ""
+            )
+
             # Send Notification to Admins
             org = getattr(employee, 'organization', None)
             if org:
@@ -1057,12 +1142,12 @@ class RemoteWorkRequestListCreateAPIView(APIView):
                 for admin in admins:
                     notify_user(
                         user=admin,
-                        notification_type='task', # We can use task or leave as a fallback if remote_work isn't in choices
+                        notification_type='task',
                         title='New Remote Work Request',
-                        body=f"{employee.user.full_name} has requested remote work permission.",
+                        body=f"{employee.user.full_name} has requested remote work permission{date_window}.",
                         reference_id=req_obj.id
                     )
-            
+
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1100,20 +1185,28 @@ class AdminApproveRejectRemoteWorkAPIView(APIView):
         req_obj.save()
         
         if action == 'approved':
-            # Grant permission globally
+            # Grant date-bound (or permanent) remote permission
             perm, _ = RemoteWorkPermission.objects.get_or_create(employee=req_obj.employee)
             perm.remote_lat = req_obj.latitude
             perm.remote_lng = req_obj.longitude
+            perm.from_date = req_obj.from_date
+            perm.to_date = req_obj.to_date
             perm.is_allowed = True
             perm.save()
-            
+
+        date_window = (
+            f" for {req_obj.from_date} to {req_obj.to_date}"
+            if req_obj.from_date and req_obj.to_date
+            else ""
+        )
+
         # Send Notification to Employee
         from notification.fcm import notify_user
         notify_user(
             user=req_obj.employee.user,
             notification_type='task',
             title='Remote Work Request Updated',
-            body=f"Your remote work request was {action}.",
+            body=f"Your remote work request{date_window} was {action}.",
             reference_id=req_obj.id
         )
         

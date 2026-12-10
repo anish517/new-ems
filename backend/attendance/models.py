@@ -23,25 +23,50 @@ class RemoteWorkPermission(models.Model):
     is_allowed = models.BooleanField(default=False, null=True)
     remote_lat = models.FloatField(default=0)
     remote_lng = models.FloatField(default=0)
+    from_date = NepaliDateField(null=True, blank=True)
+    to_date = NepaliDateField(null=True, blank=True)
 
-    def has_perm(self, current_lat: float, current_lng: float, radius_meters: float = 50) -> bool:
-        """
-        Checks if the given coordinates are within a 50-meter radius (or custom radius_meters)
-        of this employee's approved remote work location.
-
-        Args:
-            current_lat (float): Current latitude of the employee.
-            current_lng (float): Current longitude of the employee.
-            radius_meters (float): Allowed radius in meters around the remote spot (default 50m).
-
-        Returns:
-            bool: True if within the remote-work radius AND permission is granted.
-        """
-        if not self.is_allowed:
-            return False
+    def _has_valid_coords(self) -> bool:
         if self.remote_lat is None or self.remote_lng is None:
             return False
-        if float(self.remote_lat) == 0.0 and float(self.remote_lng) == 0.0:
+        return not (float(self.remote_lat) == 0.0 and float(self.remote_lng) == 0.0)
+
+    def sync_expiry(self, today=None) -> bool:
+        """
+        Deterministically auto-revokes this permission in the database if its
+        `to_date` has passed (`today > to_date`). Returns True if revoked now.
+        """
+        today = today or datetime.now().date()
+        if self.is_allowed and self.to_date and today > self.to_date:
+            self.is_allowed = False
+            self.save(update_fields=['is_allowed'])
+            return True
+        return False
+
+    def get_status(self, today=None) -> str:
+        """
+        Returns one of: 'active', 'scheduled', 'expired', or 'inactive'.
+        Automatically revokes expired permissions on evaluation.
+        """
+        today = today or datetime.now().date()
+        if self.to_date and today > self.to_date:
+            if self.is_allowed:
+                self.is_allowed = False
+                self.save(update_fields=['is_allowed'])
+            return 'expired'
+        if not self.is_allowed or not self._has_valid_coords():
+            return 'inactive'
+        if self.from_date and today < self.from_date:
+            return 'scheduled'
+        return 'active'
+
+    def has_perm(self, current_lat: float, current_lng: float, radius_meters: float = 50, today=None) -> bool:
+        """
+        Checks if the given coordinates are within a 50-meter radius (or custom radius_meters)
+        of this employee's approved remote work location AND today falls within
+        any configured [from_date, to_date] window.
+        """
+        if self.get_status(today=today) != 'active':
             return False
 
         EARTH_RADIUS = 6371000
@@ -507,6 +532,8 @@ class RemoteWorkRequest(SoftDeleteModel):
     )
     latitude = models.FloatField()
     longitude = models.FloatField()
+    from_date = NepaliDateField(null=True, blank=True)
+    to_date = NepaliDateField(null=True, blank=True)
     reason = models.TextField()
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     created_at = models.DateTimeField(auto_now_add=True)

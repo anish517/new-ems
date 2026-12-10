@@ -744,6 +744,43 @@ class _AdminDashboardState extends ConsumerState<AdminDashboard> {
                       ),
                   ],
                 ),
+                if (req['from_date'] != null &&
+                    req['from_date'].toString().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 48),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: AppColors.accent.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Iconsax.calendar_1,
+                              size: 12, color: AppColors.accent),
+                          const SizedBox(width: 5),
+                          Text(
+                            req['to_date'] != null &&
+                                    req['to_date'].toString().isNotEmpty &&
+                                    req['to_date'] != req['from_date']
+                                ? 'WFH: ${req['from_date']} → ${req['to_date']} B.S.'
+                                : 'WFH: ${req['from_date']} B.S.',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (lat != null || lng != null) ...[
                   const SizedBox(height: 8),
                   Padding(

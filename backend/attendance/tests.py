@@ -126,9 +126,12 @@ class AttendanceTests(TestCase):
         self.assertIn('office radius', res_no_perm.data['error'].lower())
 
         # 2. Employee submits WFH request at home coordinates
+        today_bs_str = str(nepali_date.today())
         req_res = client.post('/api/attendance/remote-requests/', {
             'latitude': home_lat,
             'longitude': home_lng,
+            'from_date': today_bs_str,
+            'to_date': today_bs_str,
             'reason': 'Working from home office',
         })
         self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
@@ -259,9 +262,12 @@ class AttendanceAdminRestrictionTests(TestCase):
     def test_employee_can_request_wfh_and_admin_approve(self):
         """Employee can request WFH, and Admin can approve it."""
         self.client.force_authenticate(user=self.emp_user)
+        today_bs_str = str(nepali_date.today())
         res = self.client.post('/api/attendance/remote-requests/', {
             'latitude': 27.7172,
             'longitude': 85.3240,
+            'from_date': today_bs_str,
+            'to_date': today_bs_str,
             'reason': 'Work from home due to travel',
         })
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
@@ -783,6 +789,279 @@ class MultiSessionTodayStatusTests(TestCase):
             self.assertEqual(past_row['total_hours'], 0.0)
             self.assertEqual(past_row['completed_seconds'], 0)
             self.assertEqual(past_row['live_elapsed_seconds'], 0)
+
+
+class DateBoundRemoteWorkTests(TestCase):
+    """
+    Tests for date-bound Remote Work (from_date -> to_date):
+    1. Validation (required dates, to_date >= from_date, to_date >= today, duplicate pending guard)
+    2. Active window (from_date <= today <= to_date) + strict 50m radius
+    3. Future scheduled window (today < from_date) -> remote_status='scheduled', CheckIn 403
+    4. Expired window (today > to_date) -> deterministic auto-revocation (is_allowed=False) & 403
+    5. Admin permanent grant (from_date=None, to_date=None) remains active indefinitely
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="WFH Date Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Product")
+        self.post = Post.objects.create(department=self.dept, title="Engineer")
+
+        self.admin_user = Account.objects.create(
+            email="wfh.admin@test.com", first_name="WFH", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="wfh.emp@test.com", first_name="WFH", last_name="Staff"
+        )
+        self.emp = Employee.objects.create(user=self.emp_user, post=self.post)
+
+        # Office at Kathmandu Durbar Square (100m radius)
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=27.7042,
+            office_longitude=85.3067,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+        )
+
+        # Remote home location ~2.3km from office
+        self.home_lat, self.home_lng = 27.7215, 85.3206
+        self.far_lat, self.far_lng = 27.7350, 85.3350
+
+    @staticmethod
+    def _bs_offset(days: int) -> nepali_date:
+        import datetime as _dt
+        import nepali_datetime
+        ad_today = nepali_date.today().to_datetime_date()
+        return nepali_datetime.date.from_datetime_date(ad_today + _dt.timedelta(days=days))
+
+    def test_request_date_validation_and_duplicate_pending_guard(self):
+        """Missing dates, reversed range, past to_date, and duplicate pending requests return 400."""
+        self.client.force_authenticate(user=self.emp_user)
+        today = self._bs_offset(0)
+        yesterday = self._bs_offset(-1)
+        tomorrow = self._bs_offset(1)
+
+        # Missing dates -> 400
+        res_missing = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'reason': 'No dates supplied',
+        })
+        self.assertEqual(res_missing.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Reversed range (to_date < from_date) -> 400
+        res_reversed = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(tomorrow),
+            'to_date': str(today),
+            'reason': 'Reversed dates',
+        })
+        self.assertEqual(res_reversed.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Past to_date (< today) -> 400
+        res_past = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(yesterday),
+            'to_date': str(yesterday),
+            'reason': 'Yesterday WFH',
+        })
+        self.assertEqual(res_past.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Valid request -> 201
+        res_ok = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(today),
+            'to_date': str(tomorrow),
+            'reason': 'Valid 2-day WFH',
+        })
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['from_date'], str(today))
+        self.assertEqual(res_ok.data['to_date'], str(tomorrow))
+
+        # Second pending request while first is still pending -> 400
+        res_dup = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(today),
+            'to_date': str(tomorrow),
+            'reason': 'Duplicate request',
+        })
+        self.assertEqual(res_dup.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('pending', res_dup.data['error'].lower())
+
+    def test_active_window_allows_within_50m_and_blocks_outside(self):
+        """Approved active window grants remote_status='active' and enforces 50m radius."""
+        today = self._bs_offset(0)
+        tomorrow = self._bs_offset(1)
+
+        self.client.force_authenticate(user=self.emp_user)
+        req_res = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(today),
+            'to_date': str(tomorrow),
+            'reason': 'Home office work',
+        })
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        req_id = req_res.data['id']
+
+        # Admin approves
+        self.client.force_authenticate(user=self.admin_user)
+        app_res = self.client.post(f'/api/attendance/remote-requests/{req_id}/action/', {
+            'status': 'approved',
+        })
+        self.assertEqual(app_res.status_code, status.HTTP_200_OK)
+
+        # /me/ returns active with exact dates
+        self.client.force_authenticate(user=self.emp_user)
+        me_res = self.client.get('/api/attendance/remote-work-permission/me/')
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(me_res.data['has_remote_permission'])
+        self.assertEqual(me_res.data['remote_status'], 'active')
+        self.assertEqual(me_res.data['from_date'], str(today))
+        self.assertEqual(me_res.data['to_date'], str(tomorrow))
+
+        # Outside 50m -> 403
+        res_far = self.client.post('/api/attendance/check-in/', {
+            'latitude': self.far_lat,
+            'longitude': self.far_lng,
+        })
+        self.assertEqual(res_far.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('50m radius', res_far.data['error'].lower())
+
+        # Within 50m -> CheckIn + CheckOut succeed
+        res_ci = self.client.post('/api/attendance/check-in/', {
+            'latitude': self.home_lat + 0.00004,
+            'longitude': self.home_lng + 0.00004,
+        })
+        self.assertEqual(res_ci.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_ci.data['is_remote'])
+
+        res_co = self.client.post('/api/attendance/check-out/', {
+            'latitude': self.home_lat + 0.00003,
+            'longitude': self.home_lng + 0.00003,
+        })
+        self.assertEqual(res_co.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_co.data['is_remote'])
+
+    def test_future_scheduled_window_is_scheduled_and_blocks_today(self):
+        """Future WFH approval reports remote_status='scheduled' and blocks remote CheckIn today."""
+        start_bs = self._bs_offset(2)
+        end_bs = self._bs_offset(4)
+
+        self.client.force_authenticate(user=self.emp_user)
+        req_res = self.client.post('/api/attendance/remote-requests/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+            'from_date': str(start_bs),
+            'to_date': str(end_bs),
+            'reason': 'Scheduled trip WFH',
+        })
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        req_id = req_res.data['id']
+
+        self.client.force_authenticate(user=self.admin_user)
+        self.assertEqual(
+            self.client.post(f'/api/attendance/remote-requests/{req_id}/action/', {'status': 'approved'}).status_code,
+            status.HTTP_200_OK,
+        )
+
+        # /me/ returns remote_status='scheduled', has_remote_permission=False
+        self.client.force_authenticate(user=self.emp_user)
+        me_res = self.client.get('/api/attendance/remote-work-permission/me/')
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(me_res.data['has_remote_permission'])
+        self.assertEqual(me_res.data['remote_status'], 'scheduled')
+        self.assertEqual(me_res.data['from_date'], str(start_bs))
+        self.assertEqual(me_res.data['to_date'], str(end_bs))
+
+        # Remote CheckIn today returns 403 mentioning scheduled dates
+        ci_res = self.client.post('/api/attendance/check-in/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+        })
+        self.assertEqual(ci_res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('scheduled', ci_res.data['error'].lower())
+        self.assertIn(str(start_bs), ci_res.data['error'])
+
+    def test_expired_window_auto_revokes_in_db_and_blocks_checkin(self):
+        """Once today > to_date, first CheckIn or /me/ auto-revokes is_allowed=False in DB."""
+        past_from = self._bs_offset(-3)
+        past_to = self._bs_offset(-1)
+
+        perm, _ = RemoteWorkPermission.objects.get_or_create(employee=self.emp)
+        perm.is_allowed = True
+        perm.remote_lat = self.home_lat
+        perm.remote_lng = self.home_lng
+        perm.from_date = past_from
+        perm.to_date = past_to
+        perm.save()
+
+        # CheckIn immediately triggers deterministic auto-revocation and returns 403
+        self.client.force_authenticate(user=self.emp_user)
+        ci_res = self.client.post('/api/attendance/check-in/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+        })
+        self.assertEqual(ci_res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn('expired', ci_res.data['error'].lower())
+
+        perm.refresh_from_db()
+        self.assertFalse(perm.is_allowed)
+
+        # /me/ also reflects expired & has_remote_permission=False
+        me_res = self.client.get('/api/attendance/remote-work-permission/me/')
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(me_res.data['has_remote_permission'])
+        self.assertEqual(me_res.data['remote_status'], 'expired')
+
+        # Re-enable with past date and verify /me/ alone also auto-revokes DB
+        perm.is_allowed = True
+        perm.save(update_fields=['is_allowed'])
+        me_res_2 = self.client.get('/api/attendance/remote-work-permission/me/')
+        self.assertEqual(me_res_2.data['remote_status'], 'expired')
+        perm.refresh_from_db()
+        self.assertFalse(perm.is_allowed)
+
+    def test_admin_permanent_wfh_stays_active_without_dates(self):
+        """Admin granting remote GPS without dates creates permanent WFH (remote_status='active')."""
+        self.client.force_authenticate(user=self.admin_user)
+        set_res = self.client.post(f'/api/attendance/remote-work-permission/set/{self.emp.id}/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+        })
+        self.assertEqual(set_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(set_res.data['remote_status'], 'active')
+        self.assertIsNone(set_res.data['from_date'])
+        self.assertIsNone(set_res.data['to_date'])
+
+        # Admin permission list reports active & permanent
+        list_res = self.client.get('/api/attendance/remote-work-permission/list/')
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        emp_row = next(r for r in list_res.data if r['employee_id'] == self.emp.id)
+        self.assertTrue(emp_row['has_remote_permission'])
+        self.assertEqual(emp_row['remote_status'], 'active')
+        self.assertIsNone(emp_row['from_date'])
+        self.assertIsNone(emp_row['to_date'])
+
+        # Employee can check in remotely
+        self.client.force_authenticate(user=self.emp_user)
+        ci_res = self.client.post('/api/attendance/check-in/', {
+            'latitude': self.home_lat,
+            'longitude': self.home_lng,
+        })
+        self.assertEqual(ci_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(ci_res.data['is_remote'])
+
 
 
 

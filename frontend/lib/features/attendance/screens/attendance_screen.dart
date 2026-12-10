@@ -76,11 +76,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
   // Remote work permission state
   bool? _hasRemotePermission;
+  String _remoteStatus = 'inactive'; // 'active' | 'scheduled' | 'expired' | 'inactive'
   double? _myRemoteLat;
   double? _myRemoteLng;
+  String? _remoteFromDate;
+  String? _remoteToDate;
   bool _hasPendingRemoteRequest = false;
   double? _pendingRemoteLat;
   double? _pendingRemoteLng;
+  String? _pendingRemoteFromDate;
+  String? _pendingRemoteToDate;
   List _remoteEmployees = [];
   List _pendingRemoteRequests = [];
   bool _remoteLoading = false;
@@ -398,11 +403,18 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         final pending = res.data['pending_request'] as Map?;
         setState(() {
           _hasRemotePermission = res.data['has_remote_permission'] == true;
+          _remoteStatus = (res.data['remote_status'] ??
+                  (_hasRemotePermission == true ? 'active' : 'inactive'))
+              .toString();
           _myRemoteLat = (res.data['remote_lat'] as num?)?.toDouble();
           _myRemoteLng = (res.data['remote_lng'] as num?)?.toDouble();
+          _remoteFromDate = res.data['from_date']?.toString();
+          _remoteToDate = res.data['to_date']?.toString();
           _hasPendingRemoteRequest = res.data['has_pending_request'] == true;
           _pendingRemoteLat = (pending?['latitude'] as num?)?.toDouble();
           _pendingRemoteLng = (pending?['longitude'] as num?)?.toDouble();
+          _pendingRemoteFromDate = pending?['from_date']?.toString();
+          _pendingRemoteToDate = pending?['to_date']?.toString();
         });
       }
     } catch (_) {}
@@ -427,7 +439,31 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     }
   }
 
-  Future<void> _requestRemoteWork(String reason) async {
+  String _formatBsRange(String? from, String? to) {
+    if (from == null || from.isEmpty) return '';
+    final f = _formatDate(from, fallback: from);
+    if (to == null || to.isEmpty || to == from) return f;
+    final t = _formatDate(to, fallback: to);
+    return '$f → $t';
+  }
+
+  String _remainingWfhHint(String? toDateStr) {
+    if (toDateStr == null || toDateStr.isEmpty) return 'Permanent';
+    final endDt = parseNepaliDateString(toDateStr);
+    if (endDt == null) return '';
+    final now = NepaliDateTime.now();
+    final today = NepaliDateTime(now.year, now.month, now.day);
+    final diff = endDt.difference(today).inDays;
+    if (diff <= 0) return 'Ends today';
+    if (diff == 1) return '1 day left';
+    return '$diff days left';
+  }
+
+  Future<void> _requestRemoteWork(
+    String reason, {
+    required String fromDate,
+    required String toDate,
+  }) async {
     try {
       final pos = await _getLocation();
       await ApiService().post(
@@ -435,16 +471,210 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         data: {
           'latitude': pos.latitude.toString(),
           'longitude': pos.longitude.toString(),
+          'from_date': fromDate,
+          'to_date': toDate,
           'reason': reason,
         },
       );
       _showSnack(
-          '✅ Remote work request submitted! Awaiting admin approval.',
+          '✅ Remote work request submitted for ${_formatBsRange(fromDate, toDate)}! Awaiting admin approval.',
           AppColors.success);
       await _loadMyRemoteStatus();
     } catch (e) {
       _showSnack('❌ ${ApiService.getErrorMessage(e)}', AppColors.error);
     }
+  }
+
+  Future<void> _showRemoteWorkRequestDialog() async {
+    if (_hasPendingRemoteRequest) {
+      _showSnack(
+        '⚠️ You already have a pending WFH request (${_formatBsRange(_pendingRemoteFromDate, _pendingRemoteToDate)}). Wait for admin review.',
+        AppColors.warning,
+      );
+      return;
+    }
+
+    final today = NepaliDateTime.now();
+    final todayDate = NepaliDateTime(today.year, today.month, today.day);
+    NepaliDateTime fromDate = todayDate;
+    NepaliDateTime toDate = todayDate;
+    final reasonCtrl = TextEditingController();
+    String? errorMsg;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final daysCount = toDate.difference(fromDate).inDays + 1;
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Text(
+              _remoteStatus == 'active' || _remoteStatus == 'scheduled'
+                  ? 'Update Remote Work Request'
+                  : 'Request Remote Work Approval',
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Snapshots your current GPS location (50m radius). Submit from your remote work spot. Permission activates on From Date and auto-revokes after To Date.',
+                    style:
+                        TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            final picked = await showNepaliDatePickerDialog(
+                              context: ctx,
+                              title: 'WFH From Date (B.S.)',
+                              initial: fromDate,
+                              minDate: todayDate,
+                            );
+                            if (picked != null) {
+                              setDialogState(() {
+                                fromDate = NepaliDateTime(
+                                    picked.year, picked.month, picked.day);
+                                if (toDate.isBefore(fromDate)) {
+                                  toDate = fromDate;
+                                }
+                                errorMsg = null;
+                              });
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: InputDecoration(
+                              labelText: 'From Date (B.S.) *',
+                              prefixIcon:
+                                  const Icon(Iconsax.calendar_1, size: 16),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 10),
+                            ),
+                            child: Text(
+                              formatNepaliDate(fromDate),
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            final picked = await showNepaliDatePickerDialog(
+                              context: ctx,
+                              title: 'WFH To Date (B.S.)',
+                              initial: toDate.isBefore(fromDate)
+                                  ? fromDate
+                                  : toDate,
+                              minDate: fromDate,
+                            );
+                            if (picked != null) {
+                              setDialogState(() {
+                                toDate = NepaliDateTime(
+                                    picked.year, picked.month, picked.day);
+                                errorMsg = null;
+                              });
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: InputDecoration(
+                              labelText: 'To Date (B.S.) *',
+                              prefixIcon:
+                                  const Icon(Iconsax.calendar_tick, size: 16),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 10),
+                            ),
+                            child: Text(
+                              formatNepaliDate(toDate),
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      'Duration: $daysCount day${daysCount == 1 ? '' : 's'} (${_formatBsRange(formatNepaliDate(fromDate), formatNepaliDate(toDate))})',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: reasonCtrl,
+                    decoration: const InputDecoration(
+                        labelText: 'Reason for remote work *'),
+                    maxLines: 3,
+                  ),
+                  if (errorMsg != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      errorMsg!,
+                      style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.error,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () {
+                  if (toDate.isBefore(fromDate)) {
+                    setDialogState(() =>
+                        errorMsg = 'To Date cannot be earlier than From Date.');
+                    return;
+                  }
+                  if (reasonCtrl.text.trim().isEmpty) {
+                    setDialogState(
+                        () => errorMsg = 'Please enter a reason for WFH.');
+                    return;
+                  }
+                  Navigator.pop(ctx);
+                  _requestRemoteWork(
+                    reasonCtrl.text.trim(),
+                    fromDate: formatNepaliDate(fromDate),
+                    toDate: formatNepaliDate(toDate),
+                  );
+                },
+                child: const Text('Submit'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _actionRemoteRequest(int id, String action) async {
@@ -1211,6 +1441,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     String employeeName, {
     double? initialLat,
     double? initialLng,
+    String? initialFromDate,
+    String? initialToDate,
   }) async {
     final latCtrl = TextEditingController(
       text: (initialLat != null && initialLat != 0.0)
@@ -1222,8 +1454,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           ? initialLng.toString()
           : '',
     );
+    NepaliDateTime? fromDate = parseNepaliDateString(initialFromDate);
+    NepaliDateTime? toDate = parseNepaliDateString(initialToDate);
     final formKey = GlobalKey<FormState>();
     bool fetchingGps = false;
+    String? dateError;
 
     await showDialog(
       context: context,
@@ -1354,6 +1589,131 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                         return null;
                       },
                     ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Active Date Window (Optional)',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textSecondary),
+                        ),
+                        if (fromDate != null || toDate != null)
+                          TextButton(
+                            onPressed: () => setDialogState(() {
+                              fromDate = null;
+                              toDate = null;
+                              dateError = null;
+                            }),
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text('Make Permanent',
+                                style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () async {
+                              final now = NepaliDateTime.now();
+                              final today =
+                                  NepaliDateTime(now.year, now.month, now.day);
+                              final picked = await showNepaliDatePickerDialog(
+                                context: ctx,
+                                title: 'WFH From Date (B.S.)',
+                                initial: fromDate ?? today,
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  fromDate = NepaliDateTime(
+                                      picked.year, picked.month, picked.day);
+                                  if (toDate == null ||
+                                      toDate!.isBefore(fromDate!)) {
+                                    toDate = fromDate;
+                                  }
+                                  dateError = null;
+                                });
+                              }
+                            },
+                            child: InputDecorator(
+                              decoration: InputDecoration(
+                                labelText: 'From (B.S.)',
+                                border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 8),
+                              ),
+                              child: Text(
+                                fromDate != null
+                                    ? formatNepaliDate(fromDate!)
+                                    : 'Permanent',
+                                style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () async {
+                              final now = NepaliDateTime.now();
+                              final today =
+                                  NepaliDateTime(now.year, now.month, now.day);
+                              final minD = fromDate ?? today;
+                              final picked = await showNepaliDatePickerDialog(
+                                context: ctx,
+                                title: 'WFH To Date (B.S.)',
+                                initial: toDate ?? minD,
+                                minDate: minD,
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  toDate = NepaliDateTime(
+                                      picked.year, picked.month, picked.day);
+                                  fromDate ??= today;
+                                  dateError = null;
+                                });
+                              }
+                            },
+                            child: InputDecorator(
+                              decoration: InputDecoration(
+                                labelText: 'To (B.S.)',
+                                border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10)),
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 8),
+                              ),
+                              child: Text(
+                                toDate != null
+                                    ? formatNepaliDate(toDate!)
+                                    : 'Permanent',
+                                style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (dateError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(dateError!,
+                          style: const TextStyle(
+                              fontSize: 11.5, color: AppColors.error)),
+                    ],
                   ],
                 ),
               ),
@@ -1366,16 +1726,37 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               ElevatedButton.icon(
                 onPressed: () async {
                   if (!formKey.currentState!.validate()) return;
+                  if ((fromDate != null && toDate == null) ||
+                      (toDate != null && fromDate == null)) {
+                    setDialogState(() => dateError =
+                        'Select both From and To dates, or clear both for permanent WFH.');
+                    return;
+                  }
+                  if (fromDate != null &&
+                      toDate != null &&
+                      toDate!.isBefore(fromDate!)) {
+                    setDialogState(() =>
+                        dateError = 'To Date cannot be earlier than From Date.');
+                    return;
+                  }
                   final lat = double.parse(latCtrl.text.trim());
                   final lng = double.parse(lngCtrl.text.trim());
+                  final payload = <String, dynamic>{
+                    'latitude': lat,
+                    'longitude': lng,
+                    'from_date':
+                        fromDate != null ? formatNepaliDate(fromDate!) : null,
+                    'to_date':
+                        toDate != null ? formatNepaliDate(toDate!) : null,
+                  };
                   Navigator.pop(ctx);
 
                   try {
                     await ApiService().post(
                       '${AppConstants.attendanceBase}/remote-work-permission/set/$employeeId/',
-                      data: {'latitude': lat, 'longitude': lng},
+                      data: payload,
                     );
-                    _showSnack('✅ Remote GPS location saved for $employeeName!',
+                    _showSnack('✅ Remote work permission saved for $employeeName!',
                         AppColors.success);
                     _loadRemoteList();
                   } catch (e) {
@@ -1510,6 +1891,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _showSnack('⚠️ You are already checked in. Please check out first.',
             AppColors.warning);
         await _loadTodayStatus();
+      } else if (msg.toLowerCase().contains('expired') ||
+          msg.toLowerCase().contains('scheduled')) {
+        _showSnack('⚠️ $msg', AppColors.warning);
+        await _loadMyRemoteStatus();
       } else if (msg.toLowerCase().contains('50m radius') ||
           msg.toLowerCase().contains('remote work location')) {
         _showSnack(
@@ -1587,7 +1972,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     } catch (e) {
       if (!mounted) return;
       final msg = ApiService.getErrorMessage(e);
-      if (msg.toLowerCase().contains('50m radius') ||
+      if (msg.toLowerCase().contains('expired') ||
+          msg.toLowerCase().contains('scheduled')) {
+        _showSnack('⚠️ $msg', AppColors.warning);
+        await _loadMyRemoteStatus();
+      } else if (msg.toLowerCase().contains('50m radius') ||
           msg.toLowerCase().contains('remote work location')) {
         _showSnack(
           '⚠️ You are outside the approved 50m radius of your remote work location to check out.',
@@ -2124,6 +2513,43 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
             ),
             child: Column(
               children: [
+                if (_remoteStatus == 'active' || _remoteStatus == 'scheduled')
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.35)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _remoteStatus == 'active'
+                              ? Iconsax.home_wifi
+                              : Iconsax.calendar_tick,
+                          color: Colors.white,
+                          size: 14,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _remoteStatus == 'active'
+                              ? (_remoteToDate != null
+                                  ? 'WFH Active • ${_remainingWfhHint(_remoteToDate)}'
+                                  : 'WFH Active')
+                              : 'WFH Scheduled • Starts ${_formatDate(_remoteFromDate)}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -2228,244 +2654,166 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
           if (_hasRemotePermission != null) ...[
             const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: (_hasRemotePermission!
-                        ? AppColors.success
-                        : const Color(0xFFF59E0B))
-                    .withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: (_hasRemotePermission!
-                          ? AppColors.success
-                          : const Color(0xFFF59E0B))
-                      .withValues(alpha: 0.3),
+            Builder(builder: (context) {
+              final isActiveWfh = _remoteStatus == 'active';
+              final isScheduledWfh = _remoteStatus == 'scheduled';
+              final bannerColor = isActiveWfh
+                  ? AppColors.success
+                  : (isScheduledWfh
+                      ? AppColors.primary
+                      : const Color(0xFFF59E0B));
+              final bannerIcon = isActiveWfh
+                  ? Iconsax.location_tick
+                  : (isScheduledWfh
+                      ? Iconsax.calendar_tick
+                      : Iconsax.location_cross);
+
+              String bannerText;
+              if (isActiveWfh) {
+                final range = _formatBsRange(_remoteFromDate, _remoteToDate);
+                final hint = _remainingWfhHint(_remoteToDate);
+                if (range.isNotEmpty) {
+                  bannerText =
+                      'Remote Work Active • $range ($hint • 50m radius).';
+                } else {
+                  bannerText = _myRemoteLat != null
+                      ? 'Remote Work Active (Permanent) • GPS: ${_myRemoteLat!.toStringAsFixed(4)}, ${_myRemoteLng?.toStringAsFixed(4)} (50m radius).'
+                      : 'Remote Work Active (50m radius).';
+                }
+              } else if (isScheduledWfh) {
+                final range = _formatBsRange(_remoteFromDate, _remoteToDate);
+                bannerText =
+                    'WFH Scheduled • $range (Standard in-office geofencing applies today).';
+              } else if (_hasPendingRemoteRequest) {
+                final pendingRange = _formatBsRange(
+                    _pendingRemoteFromDate, _pendingRemoteToDate);
+                bannerText = pendingRange.isNotEmpty
+                    ? 'Pending WFH approval • $pendingRange (GPS: ${_pendingRemoteLat?.toStringAsFixed(4) ?? '—'}, ${_pendingRemoteLng?.toStringAsFixed(4) ?? '—'}).'
+                    : 'Pending WFH approval at GPS: ${_pendingRemoteLat?.toStringAsFixed(4) ?? '—'}, ${_pendingRemoteLng?.toStringAsFixed(4) ?? '—'}.';
+              } else {
+                bannerText =
+                    'Standard in-office geofencing active (${ref.watch(orgSettingsProvider).allowedAttendanceRadius}m radius).';
+              }
+
+              final actionLabel = _hasPendingRemoteRequest
+                  ? 'Pending WFH'
+                  : (isActiveWfh || isScheduledWfh
+                      ? 'Update WFH'
+                      : 'Request WFH');
+
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: bannerColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: bannerColor.withValues(alpha: 0.3),
+                  ),
                 ),
-              ),
-              child: isMobile
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              _hasRemotePermission!
-                                  ? Iconsax.location_tick
-                                  : Iconsax.location_cross,
-                              size: 18,
-                              color: _hasRemotePermission!
-                                  ? AppColors.success
-                                  : const Color(0xFFF59E0B),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _hasRemotePermission!
-                                    ? (_myRemoteLat != null
-                                        ? 'Remote work approved at GPS: ${_myRemoteLat!.toStringAsFixed(4)}, ${_myRemoteLng?.toStringAsFixed(4)} (50m radius).'
-                                        : 'Remote work permission active (50m radius).')
-                                    : (_hasPendingRemoteRequest
-                                        ? 'Pending WFH approval at GPS: ${_pendingRemoteLat?.toStringAsFixed(4) ?? '—'}, ${_pendingRemoteLng?.toStringAsFixed(4) ?? '—'}.'
-                                        : 'Standard in-office geofencing active (${ref.watch(orgSettingsProvider).allowedAttendanceRadius}m radius).'),
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _hasRemotePermission!
-                                      ? AppColors.success
-                                      : const Color(0xFFF59E0B),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            TextButton.icon(
-                              onPressed: () => _showCorrectionRequestSheet(),
-                              icon: const Icon(Iconsax.calendar_edit, size: 14),
-                              label: const Text('Correction',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12)),
-                            ),
-                            const SizedBox(width: 4),
-                            TextButton.icon(
-                              onPressed: () {
-                                final ctrl = TextEditingController();
-                                showDialog(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: Text(_hasRemotePermission!
-                                        ? 'Update Remote Work Location'
-                                        : 'Request Remote Work Approval'),
-                                    content: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Text(
-                                          'This will snapshot your current GPS location and submit a remote work authorization request to your admin.',
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: AppColors.textSecondary),
-                                        ),
-                                        const SizedBox(height: 14),
-                                        TextField(
-                                          controller: ctrl,
-                                          decoration: const InputDecoration(
-                                              labelText:
-                                                  'Reason for remote work *'),
-                                          maxLines: 3,
-                                        ),
-                                      ],
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                          onPressed: () => Navigator.pop(ctx),
-                                          child: const Text('Cancel')),
-                                      ElevatedButton(
-                                        onPressed: () {
-                                          if (ctrl.text.trim().isEmpty) return;
-                                          Navigator.pop(ctx);
-                                          _requestRemoteWork(ctrl.text.trim());
-                                        },
-                                        child: const Text('Submit'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                              icon: Icon(
-                                  _hasRemotePermission!
-                                      ? Iconsax.location_add
-                                      : Iconsax.location,
-                                  size: 14),
-                              label: Text(
-                                  _hasRemotePermission!
-                                      ? 'Update WFH'
-                                      : 'Request WFH',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12)),
-                            ),
-                          ],
-                        ),
-                      ],
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Row(
+                child: isMobile
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
                             children: [
-                              Icon(
-                                _hasRemotePermission!
-                                    ? Iconsax.location_tick
-                                    : Iconsax.location_cross,
-                                size: 18,
-                                color: _hasRemotePermission!
-                                    ? AppColors.success
-                                    : const Color(0xFFF59E0B),
-                              ),
+                              Icon(bannerIcon, size: 18, color: bannerColor),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  _hasRemotePermission!
-                                      ? (_myRemoteLat != null
-                                          ? 'Remote work approved at GPS: ${_myRemoteLat!.toStringAsFixed(4)}, ${_myRemoteLng?.toStringAsFixed(4)} (50m radius).'
-                                          : 'Remote work permission active (50m radius).')
-                                      : (_hasPendingRemoteRequest
-                                          ? 'Pending WFH approval at GPS: ${_pendingRemoteLat?.toStringAsFixed(4) ?? '—'}, ${_pendingRemoteLng?.toStringAsFixed(4) ?? '—'}.'
-                                          : 'Standard in-office geofencing active (${ref.watch(orgSettingsProvider).allowedAttendanceRadius}m radius).'),
+                                  bannerText,
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
-                                    color: _hasRemotePermission!
-                                        ? AppColors.success
-                                        : const Color(0xFFF59E0B),
+                                    color: bannerColor,
                                   ),
                                 ),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            TextButton.icon(
-                              onPressed: () => _showCorrectionRequestSheet(),
-                              icon: const Icon(Iconsax.calendar_edit, size: 14),
-                              label: const Text('Correction',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12)),
-                            ),
-                            const SizedBox(width: 4),
-                            TextButton.icon(
-                              onPressed: () {
-                                final ctrl = TextEditingController();
-                                showDialog(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: Text(_hasRemotePermission!
-                                        ? 'Update Remote Work Location'
-                                        : 'Request Remote Work Approval'),
-                                    content: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Text(
-                                          'This will snapshot your current GPS location and submit a remote work authorization request to your admin.',
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: AppColors.textSecondary),
-                                        ),
-                                        const SizedBox(height: 14),
-                                        TextField(
-                                          controller: ctrl,
-                                          decoration: const InputDecoration(
-                                              labelText:
-                                                  'Reason for remote work *'),
-                                          maxLines: 3,
-                                        ),
-                                      ],
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton.icon(
+                                onPressed: () => _showCorrectionRequestSheet(),
+                                icon:
+                                    const Icon(Iconsax.calendar_edit, size: 14),
+                                label: const Text('Correction',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12)),
+                              ),
+                              const SizedBox(width: 4),
+                              TextButton.icon(
+                                onPressed: _showRemoteWorkRequestDialog,
+                                icon: Icon(
+                                    isActiveWfh || isScheduledWfh
+                                        ? Iconsax.location_add
+                                        : Iconsax.location,
+                                    size: 14),
+                                label: Text(actionLabel,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Icon(bannerIcon, size: 18, color: bannerColor),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    bannerText,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: bannerColor,
                                     ),
-                                    actions: [
-                                      TextButton(
-                                          onPressed: () => Navigator.pop(ctx),
-                                          child: const Text('Cancel')),
-                                      ElevatedButton(
-                                        onPressed: () {
-                                          if (ctrl.text.trim().isEmpty) return;
-                                          Navigator.pop(ctx);
-                                          _requestRemoteWork(ctrl.text.trim());
-                                        },
-                                        child: const Text('Submit'),
-                                      ),
-                                    ],
                                   ),
-                                );
-                              },
-                              icon: Icon(
-                                  _hasRemotePermission!
-                                      ? Iconsax.location_add
-                                      : Iconsax.location,
-                                  size: 14),
-                              label: Text(
-                                  _hasRemotePermission!
-                                      ? 'Update WFH'
-                                      : 'Request WFH',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12)),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
-            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              TextButton.icon(
+                                onPressed: () => _showCorrectionRequestSheet(),
+                                icon:
+                                    const Icon(Iconsax.calendar_edit, size: 14),
+                                label: const Text('Correction',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12)),
+                              ),
+                              const SizedBox(width: 4),
+                              TextButton.icon(
+                                onPressed: _showRemoteWorkRequestDialog,
+                                icon: Icon(
+                                    isActiveWfh || isScheduledWfh
+                                        ? Iconsax.location_add
+                                        : Iconsax.location,
+                                    size: 14),
+                                label: Text(actionLabel,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+              );
+            }),
           ],
 
           const SizedBox(height: 24),
@@ -2927,6 +3275,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           ..._pendingRemoteRequests.map((req) {
             final lat = req['latitude'];
             final lng = req['longitude'];
+            final reqFrom = req['from_date']?.toString();
+            final reqTo = req['to_date']?.toString();
+            final dateRangeText = _formatBsRange(reqFrom, reqTo);
             return Container(
               margin: const EdgeInsets.only(bottom: 12),
               padding: const EdgeInsets.all(16),
@@ -2954,6 +3305,35 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                               fontSize: 11.5, color: AppColors.textSecondary)),
                     ],
                   ),
+                  if (dateRangeText.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: AppColors.accent.withValues(alpha: 0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Iconsax.calendar_1,
+                              size: 13, color: AppColors.accent),
+                          const SizedBox(width: 6),
+                          Text(
+                            'WFH Dates: $dateRangeText',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Text('Reason: "${req['reason']}"',
                       style: const TextStyle(
@@ -3118,10 +3498,23 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               style: TextStyle(color: AppColors.textSecondary))
         else
           ..._remoteEmployees.map((e) {
-            final hasPermission = e['has_remote_permission'] == true;
+            final rStatus = (e['remote_status'] ??
+                    (e['has_remote_permission'] == true
+                        ? 'active'
+                        : 'inactive'))
+                .toString();
+            final isActive = rStatus == 'active';
+            final isScheduled = rStatus == 'scheduled';
+            final hasRemoteWindow = isActive || isScheduled;
             final employeeId = e['employee_id'] as int;
             final rLat = (e['remote_lat'] as num?)?.toDouble();
             final rLng = (e['remote_lng'] as num?)?.toDouble();
+            final eFrom = e['from_date']?.toString();
+            final eTo = e['to_date']?.toString();
+            final rangeText = _formatBsRange(eFrom, eTo);
+            final statusColor = isActive
+                ? AppColors.success
+                : (isScheduled ? AppColors.primary : AppColors.textSecondary);
 
             return Container(
               margin: const EdgeInsets.only(bottom: 10),
@@ -3137,19 +3530,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                     width: 38,
                     height: 38,
                     decoration: BoxDecoration(
-                      color: (hasPermission
-                              ? AppColors.success
-                              : AppColors.textSecondary)
-                          .withValues(alpha: 0.12),
+                      color: statusColor.withValues(alpha: 0.12),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      hasPermission
+                      isActive
                           ? Iconsax.location_tick
-                          : Iconsax.location_cross,
-                      color: hasPermission
-                          ? AppColors.success
-                          : AppColors.textSecondary,
+                          : (isScheduled
+                              ? Iconsax.calendar_tick
+                              : Iconsax.location_cross),
+                      color: statusColor,
                       size: 18,
                     ),
                   ),
@@ -3166,9 +3556,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                               color: context.textPrimary),
                         ),
                         const SizedBox(height: 4),
-                        if (hasPermission) ...[
+                        if (hasRemoteWindow) ...[
                           Wrap(
-                            spacing: 8,
+                            spacing: 6,
                             runSpacing: 4,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
@@ -3176,32 +3566,33 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color:
-                                      AppColors.success.withValues(alpha: 0.1),
+                                  color: statusColor.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(8),
                                   border: Border.all(
-                                      color: AppColors.success
-                                          .withValues(alpha: 0.3)),
+                                      color: statusColor.withValues(alpha: 0.3)),
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Iconsax.location_tick,
-                                        size: 13, color: AppColors.success),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      (rLat != null && rLat != 0.0)
-                                          ? 'Lat: ${rLat.toStringAsFixed(6)}, Lng: ${rLng?.toStringAsFixed(6)} (50m radius)'
-                                          : 'Remote approved (Coordinates pending)',
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.success,
-                                      ),
-                                    ),
-                                  ],
+                                child: Text(
+                                  isActive
+                                      ? (rangeText.isNotEmpty
+                                          ? 'WFH Active • $rangeText'
+                                          : 'WFH Active • Permanent')
+                                      : 'Scheduled • $rangeText',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: statusColor,
+                                  ),
                                 ),
                               ),
+                              if (rLat != null && rLat != 0.0)
+                                Text(
+                                  'GPS: ${rLat.toStringAsFixed(4)}, ${rLng?.toStringAsFixed(4)} (50m)',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
                             ],
                           ),
                         ] else ...[
@@ -3214,7 +3605,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       ],
                     ),
                   ),
-                  if (hasPermission &&
+                  if (hasRemoteWindow &&
                       rLat != null &&
                       rLng != null &&
                       rLat != 0.0) ...[
@@ -3232,16 +3623,18 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       },
                     ),
                   ],
-                  if (hasPermission) ...[
+                  if (hasRemoteWindow) ...[
                     IconButton(
                       icon: const Icon(Iconsax.edit,
                           color: AppColors.primary, size: 19),
-                      tooltip: 'Edit remote coordinates',
+                      tooltip: 'Edit remote coordinates & dates',
                       onPressed: () => _showSetRemoteLocationDialog(
                         employeeId,
                         e['employee_name'] ?? 'Staff Member',
                         initialLat: rLat,
                         initialLng: rLng,
+                        initialFromDate: eFrom,
+                        initialToDate: eTo,
                       ),
                     ),
                     IconButton(

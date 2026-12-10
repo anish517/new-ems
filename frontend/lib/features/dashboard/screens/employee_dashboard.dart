@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -21,6 +22,9 @@ class EmployeeDashboard extends ConsumerStatefulWidget {
 
 class _EmployeeDashboardState extends ConsumerState<EmployeeDashboard> {
   Map<String, dynamic>? _attendanceData;
+  String _remoteStatus = 'inactive';
+  String? _remoteFromDate;
+  String? _remoteToDate;
   bool _isLoading = true;
 
   @override
@@ -36,12 +40,29 @@ class _EmployeeDashboardState extends ConsumerState<EmployeeDashboard> {
         if (mounted) setState(() => _isLoading = false);
         return;
       }
-      final res = await ApiService().get(
-        '${AppConstants.attendanceBase}/total-working-hour/${user!.employeeId}/',
-      );
+      final results = await Future.wait([
+        ApiService().get(
+          '${AppConstants.attendanceBase}/total-working-hour/${user!.employeeId}/',
+        ),
+        ApiService()
+            .get('${AppConstants.attendanceBase}/remote-work-permission/me/')
+            .catchError((_) => Response(
+                  requestOptions: RequestOptions(path: ''),
+                  data: {},
+                )),
+      ]);
       if (mounted) {
+        final remoteData =
+            results[1].data is Map ? results[1].data as Map : const {};
         setState(() {
-          _attendanceData = res.data;
+          _attendanceData = results[0].data;
+          _remoteStatus = (remoteData['remote_status'] ??
+                  (remoteData['has_remote_permission'] == true
+                      ? 'active'
+                      : 'inactive'))
+              .toString();
+          _remoteFromDate = remoteData['from_date']?.toString();
+          _remoteToDate = remoteData['to_date']?.toString();
           _isLoading = false;
         });
       }
@@ -138,16 +159,78 @@ class _EmployeeDashboardState extends ConsumerState<EmployeeDashboard> {
                                   const Icon(Iconsax.calendar_1,
                                       size: 14, color: AppColors.textSecondary),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    _formatNepaliHeaderDate(nowNepali),
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: AppColors.textSecondary,
+                                  Flexible(
+                                    child: Text(
+                                      _formatNepaliHeaderDate(nowNepali),
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
                                 ],
                               ),
+                              if (_remoteStatus == 'active' ||
+                                  _remoteStatus == 'scheduled') ...[
+                                const SizedBox(height: 8),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(20),
+                                  onTap: () => context.go('/attendance'),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: (_remoteStatus == 'active'
+                                              ? AppColors.success
+                                              : AppColors.primary)
+                                          .withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: (_remoteStatus == 'active'
+                                                ? AppColors.success
+                                                : AppColors.primary)
+                                            .withValues(alpha: 0.35),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          _remoteStatus == 'active'
+                                              ? Iconsax.home_wifi
+                                              : Iconsax.calendar_tick,
+                                          size: 13,
+                                          color: _remoteStatus == 'active'
+                                              ? AppColors.success
+                                              : AppColors.primary,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            _remoteStatus == 'active'
+                                                ? (_remoteToDate != null &&
+                                                        _remoteToDate!
+                                                            .isNotEmpty
+                                                    ? 'WFH Active • Till $_remoteToDate'
+                                                    : 'WFH Active')
+                                                : 'WFH Scheduled • ${_remoteFromDate ?? ''} → ${_remoteToDate ?? ''}',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: _remoteStatus == 'active'
+                                                  ? AppColors.success
+                                                  : AppColors.primary,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),

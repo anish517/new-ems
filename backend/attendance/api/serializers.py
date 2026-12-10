@@ -39,19 +39,57 @@ class AttendanceSerializer(serializers.ModelSerializer):
         return obj.total_working_hours
 
 
+def _parse_bs_date_str(value, field_label='Date'):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, nepali_datetime.date):
+        return value
+    raw = str(value).strip().replace('/', '-')
+    parts = raw.split('-')
+    if len(parts) != 3:
+        raise serializers.ValidationError(f'Invalid {field_label} format. Expected YYYY-MM-DD (B.S.).')
+    try:
+        y, m, d = map(int, parts)
+        return nepali_datetime.date(y, m, d)
+    except (TypeError, ValueError):
+        raise serializers.ValidationError(f'Invalid Nepali {field_label}. Please provide a valid B.S. date (YYYY-MM-DD).')
+
+
 class RemoteWorkPermissionSerializer(serializers.ModelSerializer):
+    remote_status = serializers.SerializerMethodField()
+    from_date = serializers.SerializerMethodField()
+    to_date = serializers.SerializerMethodField()
+
     class Meta:
         model = RemoteWorkPermission
-        fields = '__all__'
+        fields = ['id', 'employee', 'is_allowed', 'remote_lat', 'remote_lng', 'from_date', 'to_date', 'remote_status']
+
+    def get_remote_status(self, obj):
+        return obj.get_status()
+
+    def get_from_date(self, obj):
+        return str(obj.from_date) if obj.from_date else None
+
+    def get_to_date(self, obj):
+        return str(obj.to_date) if obj.to_date else None
+
 
 class RemoteWorkRequestSerializer(serializers.ModelSerializer):
     employee_name = serializers.SerializerMethodField()
     employee_email = serializers.SerializerMethodField()
+    from_date = serializers.CharField(required=True, allow_blank=False)
+    to_date = serializers.CharField(required=True, allow_blank=False)
 
     class Meta:
         model = RemoteWorkRequest
         fields = '__all__'
         read_only_fields = ['employee', 'status', 'created_at']
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['from_date'] = str(instance.from_date) if instance.from_date else None
+        data['to_date'] = str(instance.to_date) if instance.to_date else None
+        return data
 
     def validate_latitude(self, value):
         if value is None or not (-90.0 <= float(value) <= 90.0):
@@ -63,9 +101,24 @@ class RemoteWorkRequestSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Longitude must be between -180 and 180.')
         return float(value)
 
+    def validate_from_date(self, value):
+        return _parse_bs_date_str(value, 'From Date')
+
+    def validate_to_date(self, value):
+        return _parse_bs_date_str(value, 'To Date')
+
     def validate(self, attrs):
         if attrs.get('latitude') == 0.0 and attrs.get('longitude') == 0.0:
             raise serializers.ValidationError('Valid non-zero GPS coordinates are required.')
+        from_date = attrs.get('from_date')
+        to_date = attrs.get('to_date')
+        if not from_date or not to_date:
+            raise serializers.ValidationError('Both From Date and To Date (B.S.) are required for remote work requests.')
+        if to_date < from_date:
+            raise serializers.ValidationError({'to_date': 'To Date cannot be earlier than From Date.'})
+        today = nepali_datetime.date.today()
+        if to_date < today:
+            raise serializers.ValidationError({'to_date': 'To Date cannot be in the past.'})
         return attrs
 
     def get_employee_name(self, obj):
