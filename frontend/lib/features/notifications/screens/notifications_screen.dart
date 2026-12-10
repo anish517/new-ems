@@ -8,51 +8,154 @@ import '../../../core/services/api_service.dart';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-IconData _notifIcon(String? type) {
-  switch (type?.toLowerCase()) {
-    case 'task':
-      return Iconsax.task_square;
-    case 'leave':
-      return Iconsax.calendar_remove;
-    case 'salary':
-    case 'payroll':
-      return Iconsax.wallet_money;
-    case 'performance':
-      return Iconsax.star_1;
-    case 'feedback':
-    case 'complain':
-      return Iconsax.message_question;
-    case 'calendar':
-      return Iconsax.calendar;
-    case 'notice':
-    case 'noticeboard':
-      return Iconsax.notification_bing;
-    default:
-      return Iconsax.notification;
-  }
+class _NotifPalette {
+  static const alerts = Color(0xFFE11D48);
+  static const attendance = Color(0xFF10B981);
+  static const checkOut = Color(0xFFEA580C);
+  static const remoteWork = Color(0xFF0D9488);
+  static const correction = Color(0xFF0284C7);
+  static const tasks = Color(0xFF2563EB);
+  static const projects = Color(0xFF7C3AED);
+  static const leave = Color(0xFFF97316);
+  static const salary = Color(0xFF16A34A);
+  static const performance = Color(0xFFD97706);
+  static const notices = Color(0xFF0284C7);
+  static const calendar = Color(0xFF0891B2);
+  static const policy = Color(0xFF6366F1);
+  static const feedback = Color(0xFFDB2777);
 }
 
-Color _notifColor(String? type) {
-  switch (type?.toLowerCase()) {
+class _NotifVisual {
+  final IconData icon;
+  final Color color;
+  final String label;
+  const _NotifVisual(this.icon, this.color, this.label);
+}
+
+String _normalizeNotifCategory(Map n) {
+  final rawType = (n['notification_type'] ?? 'general').toString().toLowerCase().trim();
+  final title = (n['title'] ?? '').toString().toLowerCase();
+  final msg = (n['message'] ?? '').toString().toLowerCase();
+  final combined = '$title $msg';
+
+  final isAttendanceText = combined.contains('checked in') ||
+      combined.contains('checked out') ||
+      combined.contains('check-in') ||
+      combined.contains('check-out') ||
+      combined.contains('attendance') ||
+      combined.contains('remote work') ||
+      combined.contains('wfh');
+
+  if (rawType == 'attendance' ||
+      ((rawType == 'general' || rawType == 'task') && isAttendanceText)) {
+    return 'attendance';
+  }
+  if (rawType == 'noticeboard' || rawType == 'notice') return 'notice';
+  if (rawType == 'payroll' || rawType == 'salary') return 'salary';
+  if (rawType == 'feedback' || rawType == 'complain') return 'feedback';
+  if (rawType == 'task' ||
+      rawType == 'leave' ||
+      rawType == 'performance' ||
+      rawType == 'calendar' ||
+      rawType == 'policy') {
+    return rawType;
+  }
+
+  // Fallback keyword classification for legacy 'general' notifications
+  if (combined.contains('leave') || combined.contains('vacation')) {
+    return 'leave';
+  }
+  if (combined.contains('salary') ||
+      combined.contains('payroll') ||
+      combined.contains('payslip') ||
+      combined.contains('payout') ||
+      combined.contains('disburs')) {
+    return 'salary';
+  }
+  if (combined.contains('task') ||
+      combined.contains('project') ||
+      combined.contains('progress report')) {
+    return 'task';
+  }
+  if (combined.contains('performance') || combined.contains('review')) {
+    return 'performance';
+  }
+  if (combined.contains('notice') || combined.contains('announcement')) {
+    return 'notice';
+  }
+  if (combined.contains('complain') || combined.contains('feedback')) {
+    return 'feedback';
+  }
+  if (combined.contains('policy')) {
+    return 'policy';
+  }
+  if (combined.contains('holiday') || combined.contains('calendar') || combined.contains('event')) {
+    return 'calendar';
+  }
+  return 'general';
+}
+
+_NotifVisual _notifVisual(Map n) {
+  final category = _normalizeNotifCategory(n);
+  final title = (n['title'] ?? '').toString().toLowerCase();
+  final msg = (n['message'] ?? '').toString().toLowerCase();
+  final combined = '$title $msg';
+
+  switch (category) {
+    case 'attendance':
+      if (combined.contains('remote work') || combined.contains('wfh')) {
+        return const _NotifVisual(
+            Iconsax.location, _NotifPalette.remoteWork, 'Remote Work');
+      }
+      if (combined.contains('correction')) {
+        return const _NotifVisual(
+            Iconsax.edit_2, _NotifPalette.correction, 'Correction');
+      }
+      if (combined.contains('checked out') || combined.contains('check-out')) {
+        final isAuto = combined.contains('auto');
+        return _NotifVisual(
+          Iconsax.logout_1,
+          _NotifPalette.checkOut,
+          isAuto ? 'Auto Check-Out' : 'Check-Out',
+        );
+      }
+      if (combined.contains('checked in') || combined.contains('check-in')) {
+        return const _NotifVisual(
+            Iconsax.login_1, _NotifPalette.attendance, 'Check-In');
+      }
+      return const _NotifVisual(
+          Iconsax.clock, _NotifPalette.attendance, 'Attendance');
     case 'task':
-      return const Color(0xFF0EA5E9); // Cyan / Sky
+      if (combined.contains('project') && !combined.contains('task')) {
+        return const _NotifVisual(
+            Iconsax.folder_open, _NotifPalette.projects, 'Project');
+      }
+      return const _NotifVisual(
+          Iconsax.task_square, _NotifPalette.tasks, 'Task');
     case 'leave':
-      return const Color(0xFFF59E0B); // Amber
+      return const _NotifVisual(
+          Iconsax.calendar_remove, _NotifPalette.leave, 'Leave');
     case 'salary':
-    case 'payroll':
-      return const Color(0xFF10B981); // Emerald
+      return const _NotifVisual(
+          Iconsax.wallet_3, _NotifPalette.salary, 'Payroll');
     case 'performance':
-      return const Color(0xFF8B5CF6); // Purple
+      return const _NotifVisual(
+          Iconsax.star1, _NotifPalette.performance, 'Performance');
     case 'feedback':
-    case 'complain':
-      return AppColors.primary; // Indigo
+      return const _NotifVisual(
+          Iconsax.message_question, _NotifPalette.feedback, 'Feedback');
     case 'notice':
-    case 'noticeboard':
-      return const Color(0xFF8B5CF6); // Violet
+      return const _NotifVisual(
+          Iconsax.message_text, _NotifPalette.notices, 'Notice');
     case 'calendar':
-      return const Color(0xFF06B6D4);
+      return const _NotifVisual(
+          Iconsax.calendar, _NotifPalette.calendar, 'Calendar');
+    case 'policy':
+      return const _NotifVisual(
+          Iconsax.document_text, _NotifPalette.policy, 'Policy');
     default:
-      return AppColors.primary;
+      return const _NotifVisual(
+          Iconsax.notification_bing, _NotifPalette.alerts, 'Alert');
   }
 }
 
@@ -153,9 +256,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   void _showNotificationDetail(Map n) {
     final title = n['title'] ?? 'Notification';
     final message = n['message'] ?? '';
-    final type = n['notification_type']?.toString();
-    final color = _notifColor(type);
-    final icon = _notifIcon(type);
+    final visual = _notifVisual(n);
+    final color = visual.color;
+    final icon = visual.icon;
     final timeAgo = _relativeTime(n['created_at']?.toString());
 
     showModalBottomSheet(
@@ -180,8 +283,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.12),
+                        color: color.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: color.withValues(alpha: 0.24)),
                       ),
                       child: Icon(icon, color: color, size: 22),
                     ),
@@ -189,11 +293,11 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.1),
+                        color: color.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        (type ?? 'General').toUpperCase(),
+                        visual.label.toUpperCase(),
                         style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w800),
                       ),
                     ),
@@ -294,42 +398,19 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
 
             // Filter by type & search (and exclude optimistically deleted items)
             final filtered = list.where((n) {
+              if (n is! Map) return false;
               final nId = n['id'];
               if (nId is int && _deletingIds.contains(nId)) {
                 return false;
               }
-              final rawType = (n['notification_type'] ?? 'general').toString().toLowerCase();
-              final title = (n['title'] ?? '').toString().toLowerCase();
-              final msg = (n['message'] ?? '').toString().toLowerCase();
-
-              // Normalize notification type
-              String normalizedType = rawType;
-              if (rawType == 'noticeboard' || rawType == 'notice') {
-                normalizedType = 'notice';
-              } else if (rawType == 'payroll' || rawType == 'salary') {
-                normalizedType = 'salary';
-              } else if (rawType == 'feedback' || rawType == 'complain') {
-                normalizedType = 'feedback';
-              } else if (rawType == 'general') {
-                if (title.contains('task') || msg.contains('task') || title.contains('remote work') || msg.contains('remote work') || title.contains('progress report')) {
-                  normalizedType = 'task';
-                } else if (title.contains('leave') || msg.contains('leave') || title.contains('vacation') || title.contains('sick leave')) {
-                  normalizedType = 'leave';
-                } else if (title.contains('salary') || msg.contains('salary') || title.contains('payroll') || title.contains('payout') || title.contains('disburs')) {
-                  normalizedType = 'salary';
-                } else if (title.contains('notice') || msg.contains('notice') || title.contains('announcement')) {
-                  normalizedType = 'notice';
-                } else if (title.contains('complain') || msg.contains('complain') || title.contains('feedback')) {
-                  normalizedType = 'feedback';
-                } else if (title.contains('performance') || msg.contains('performance') || title.contains('review')) {
-                  normalizedType = 'performance';
-                }
-              }
+              final normalizedType = _normalizeNotifCategory(n);
 
               if (_selectedType != 'all' && normalizedType != _selectedType.toLowerCase()) {
                 return false;
               }
               if (_searchQuery.isEmpty) return true;
+              final title = (n['title'] ?? '').toString().toLowerCase();
+              final msg = (n['message'] ?? '').toString().toLowerCase();
               final query = _searchQuery.toLowerCase();
               return title.contains(query) || msg.contains(query);
             }).toList();
@@ -381,11 +462,14 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                                     Container(
                                       padding: EdgeInsets.all(isTight ? 9 : 12),
                                       decoration: BoxDecoration(
-                                        color: AppColors.primary.withValues(alpha: 0.12),
+                                        color: _NotifPalette.alerts.withValues(alpha: isDark ? 0.2 : 0.12),
                                         borderRadius: BorderRadius.circular(16),
+                                        border: Border.all(
+                                          color: _NotifPalette.alerts.withValues(alpha: 0.22),
+                                        ),
                                       ),
                                       child: Icon(Iconsax.notification_bing,
-                                          color: AppColors.primary, size: isTight ? 20 : 24),
+                                          color: _NotifPalette.alerts, size: isTight ? 20 : 24),
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
@@ -514,12 +598,14 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                               scrollDirection: Axis.horizontal,
                               child: Row(
                                 children: [
-                                  _buildTypeFilterChip('all', 'All Alerts', AppColors.primary, Iconsax.category),
-                                  _buildTypeFilterChip('task', 'Tasks', const Color(0xFF0EA5E9), Iconsax.task_square),
-                                  _buildTypeFilterChip('leave', 'Leaves', const Color(0xFFF59E0B), Iconsax.calendar_remove),
-                                  _buildTypeFilterChip('salary', 'Payroll', const Color(0xFF10B981), Iconsax.wallet_money),
-                                  _buildTypeFilterChip('feedback', 'Feedback', AppColors.primary, Iconsax.message_question),
-                                  _buildTypeFilterChip('notice', 'Notices', const Color(0xFF8B5CF6), Iconsax.notification),
+                                  _buildTypeFilterChip('all', 'All Alerts', _NotifPalette.alerts, Iconsax.category),
+                                  _buildTypeFilterChip('attendance', 'Attendance', _NotifPalette.attendance, Iconsax.clock),
+                                  _buildTypeFilterChip('task', 'Tasks', _NotifPalette.tasks, Iconsax.task_square),
+                                  _buildTypeFilterChip('leave', 'Leaves', _NotifPalette.leave, Iconsax.calendar_remove),
+                                  _buildTypeFilterChip('salary', 'Payroll', _NotifPalette.salary, Iconsax.wallet_3),
+                                  _buildTypeFilterChip('performance', 'Performance', _NotifPalette.performance, Iconsax.star1),
+                                  _buildTypeFilterChip('feedback', 'Feedback', _NotifPalette.feedback, Iconsax.message_question),
+                                  _buildTypeFilterChip('notice', 'Notices', _NotifPalette.notices, Iconsax.message_text),
                                 ],
                               ),
                             ),
@@ -544,10 +630,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                               Container(
                                 padding: const EdgeInsets.all(20),
                                 decoration: BoxDecoration(
-                                  color: AppColors.primary.withValues(alpha: 0.1),
+                                  color: _NotifPalette.alerts.withValues(alpha: 0.12),
                                   shape: BoxShape.circle,
                                 ),
-                                child: const Icon(Iconsax.notification_bing, size: 48, color: AppColors.primary),
+                                child: const Icon(Iconsax.notification_bing, size: 48, color: _NotifPalette.alerts),
                               ),
                               const SizedBox(height: 16),
                               Text(
@@ -607,6 +693,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
 
   Widget _buildTypeFilterChip(String key, String label, Color color, IconData icon) {
     final isSelected = _selectedType.toLowerCase() == key.toLowerCase();
+    final isDark = context.isDark;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
@@ -616,9 +703,11 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
           onTap: () => setState(() => _selectedType = key),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.15) : context.card,
+              color: isSelected
+                  ? color.withValues(alpha: isDark ? 0.22 : 0.14)
+                  : context.card,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected ? color : context.border,
@@ -628,8 +717,16 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 14, color: isSelected ? color : AppColors.textSecondary),
-                const SizedBox(width: 6),
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: isSelected ? 0.22 : (isDark ? 0.18 : 0.12)),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(icon, size: 13.5, color: color),
+                ),
+                const SizedBox(width: 7),
                 Text(
                   label,
                   style: TextStyle(
@@ -664,10 +761,11 @@ class _NotificationTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final n = notification;
     final isRead = n['is_read'] == true;
-    final type = n['notification_type']?.toString();
-    final color = _notifColor(type);
-    final icon = _notifIcon(type);
+    final visual = _notifVisual(n);
+    final color = visual.color;
+    final icon = visual.icon;
     final timeAgo = _relativeTime(n['created_at']?.toString());
+    final isDark = context.isDark;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -680,7 +778,7 @@ class _NotificationTile extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: context.isDark ? 0.2 : 0.03),
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
             blurRadius: 10,
             offset: const Offset(0, 3),
           ),
@@ -700,8 +798,9 @@ class _NotificationTile extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.12),
+                    color: color.withValues(alpha: isDark ? 0.2 : 0.12),
                     borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: color.withValues(alpha: 0.22)),
                   ),
                   child: Icon(icon, size: 22, color: color),
                 ),
