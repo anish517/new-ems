@@ -442,12 +442,16 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                             Container(
                               padding: EdgeInsets.all(isTight ? 9 : 12),
                               decoration: BoxDecoration(
-                                color:
-                                    AppColors.primary.withValues(alpha: 0.12),
+                                color: const Color(0xFFDB2777)
+                                    .withValues(alpha: 0.12),
                                 borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: const Color(0xFFDB2777)
+                                      .withValues(alpha: 0.22),
+                                ),
                               ),
-                              child: Icon(Iconsax.messages_3,
-                                  color: AppColors.primary,
+                              child: Icon(Iconsax.message_question,
+                                  color: const Color(0xFFDB2777),
                                   size: isTight ? 20 : 24),
                             ),
                             const SizedBox(width: 12),
@@ -471,7 +475,7 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 7, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: AppColors.primary
+                                      color: const Color(0xFFDB2777)
                                           .withValues(alpha: 0.12),
                                       borderRadius: BorderRadius.circular(8),
                                     ),
@@ -480,7 +484,7 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                                       style: const TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.w700,
-                                        color: AppColors.primary,
+                                        color: Color(0xFFDB2777),
                                       ),
                                     ),
                                   ),
@@ -551,7 +555,7 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                           'Resolved',
                           '$resolvedCount',
                           'Closed Cases',
-                          Iconsax.tick_circle,
+                          Iconsax.verify,
                           AppColors.success,
                           isTight,
                         ),
@@ -669,7 +673,8 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Iconsax.document_text, size: 18),
+                                  const Icon(Iconsax.document_text,
+                                      size: 18, color: Color(0xFFDB2777)),
                                   const SizedBox(width: 8),
                                   Text('All (${_complaints.length})',
                                       style: const TextStyle(
@@ -681,7 +686,8 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Iconsax.clock, size: 18),
+                                  const Icon(Iconsax.timer_1,
+                                      size: 18, color: Color(0xFFF59E0B)),
                                   const SizedBox(width: 8),
                                   Text('Pending ($pendingCount)',
                                       style: const TextStyle(
@@ -693,7 +699,8 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Iconsax.tick_circle, size: 18),
+                                  const Icon(Iconsax.verify,
+                                      size: 18, color: AppColors.success),
                                   const SizedBox(width: 8),
                                   Text('Resolved ($resolvedCount)',
                                       style: const TextStyle(
@@ -876,8 +883,15 @@ class _FeedbackScreenState extends ConsumerState<FeedbackScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Iconsax.message_text,
-                  size: 40, color: AppColors.textSecondary),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDB2777).withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: const Icon(Iconsax.message_question,
+                    size: 38, color: Color(0xFFDB2777)),
+              ),
               const SizedBox(height: 12),
               Text(
                 _searchQuery.isNotEmpty
@@ -1533,7 +1547,7 @@ class _SubmitComplaintSheetState extends State<_SubmitComplaintSheet> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '🔒 Anonymous (Recommended)',
+                                    'Anonymous (Recommended)',
                                     style: TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w700,
@@ -1588,7 +1602,7 @@ class _SubmitComplaintSheetState extends State<_SubmitComplaintSheet> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '👤 Identified Profile',
+                                    'Identified Profile',
                                     style: TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w700,

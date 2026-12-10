@@ -434,11 +434,17 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                       Container(
                         padding: EdgeInsets.all(isMobile ? 10 : 12),
                         decoration: BoxDecoration(
-                          color: AppColors.primary.withValues(alpha: 0.12),
+                          color: const Color(0xFF2563EB)
+                              .withValues(alpha: isDark ? 0.2 : 0.12),
                           borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: const Color(0xFF2563EB)
+                                .withValues(alpha: 0.22),
+                          ),
                         ),
                         child: Icon(Iconsax.kanban,
-                            color: AppColors.primary, size: isMobile ? 21 : 24),
+                            color: const Color(0xFF2563EB),
+                            size: isMobile ? 21 : 24),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -463,7 +469,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: AppColors.primary
+                                    color: const Color(0xFF2563EB)
                                         .withValues(alpha: 0.12),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
@@ -472,7 +478,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                                     style: const TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
-                                      color: AppColors.primary,
+                                      color: Color(0xFF2563EB),
                                     ),
                                   ),
                                 ),
@@ -516,6 +522,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                             _buildViewModePill(
                               label: 'Board',
                               icon: Iconsax.kanban,
+                              accentColor: const Color(0xFF2563EB),
                               selected: _isKanbanView,
                               onTap: () =>
                                   setState(() => _isKanbanView = true),
@@ -524,6 +531,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                             _buildViewModePill(
                               label: 'List',
                               icon: Iconsax.row_vertical,
+                              accentColor: const Color(0xFF7C3AED),
                               selected: !_isKanbanView,
                               onTap: () =>
                                   setState(() => _isKanbanView = false),
@@ -607,23 +615,35 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                   return Row(
                     children: [
                       Expanded(
-                        child: _buildKpiCard('To Do', '$todoCount',
-                            Iconsax.clipboard_text, AppColors.primary, isTight),
+                        child: _buildKpiCard(
+                            'To Do',
+                            '$todoCount',
+                            Iconsax.clipboard_text,
+                            const Color(0xFF2563EB),
+                            isTight),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: _buildKpiCard('In Progress', '$inProgressCount',
-                            Iconsax.timer_1, AppColors.warning, isTight),
+                        child: _buildKpiCard(
+                            'In Progress',
+                            '$inProgressCount',
+                            Iconsax.timer_1,
+                            const Color(0xFFF59E0B),
+                            isTight),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: _buildKpiCard('Completed', '$doneCount',
-                            Iconsax.tick_circle, AppColors.success, isTight),
+                            Iconsax.verify, AppColors.success, isTight),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: _buildKpiCard('Urgent', '$highPrioCount',
-                            Iconsax.danger, AppColors.error, isTight),
+                        child: _buildKpiCard(
+                            'Urgent',
+                            '$highPrioCount',
+                            Iconsax.danger,
+                            const Color(0xFFE11D48),
+                            isTight),
                       ),
                     ],
                   );
@@ -677,11 +697,11 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                           ),
                           const SizedBox(width: 8),
                           _buildScopeFilterChip('all', 'All Cards',
-                              AppColors.primary, Iconsax.layer),
+                              const Color(0xFF2563EB), Iconsax.layer),
                           _buildScopeFilterChip('project', 'Projects',
-                              const Color(0xFF0EA5E9), Iconsax.briefcase),
+                              const Color(0xFF7C3AED), Iconsax.folder_open),
                           _buildScopeFilterChip('personal', 'Personal',
-                              const Color(0xFF8B5CF6), Iconsax.user_tag),
+                              const Color(0xFF0D9488), Iconsax.user_tag),
                           const SizedBox(width: 8),
                           Container(
                               height: 22, width: 1, color: context.border),
@@ -696,12 +716,12 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                           const SizedBox(width: 8),
                           _buildPriorityFilterChip('all', 'All',
                               AppColors.primary, Iconsax.category),
-                          _buildPriorityFilterChip(
-                              'high', 'High', AppColors.error, Iconsax.danger),
+                          _buildPriorityFilterChip('high', 'High',
+                              const Color(0xFFE11D48), Iconsax.danger),
                           _buildPriorityFilterChip('medium', 'Medium',
-                              AppColors.warning, Iconsax.flash),
+                              const Color(0xFFD97706), Iconsax.flash),
                           _buildPriorityFilterChip('low', 'Low',
-                              const Color(0xFF10B981), Iconsax.tick_circle),
+                              const Color(0xFF10B981), Iconsax.verify),
                           if (_projects.isNotEmpty) ...[
                             const SizedBox(width: 8),
                             Container(
@@ -804,7 +824,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Iconsax.clipboard_text, size: 16),
+                            const Icon(Iconsax.clipboard_text,
+                                size: 16, color: Color(0xFF2563EB)),
                             const SizedBox(width: 6),
                             Text('To Do (${_filterTasks('to-do').length})',
                                 style: const TextStyle(
@@ -816,7 +837,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Iconsax.timer_1, size: 16),
+                            const Icon(Iconsax.timer_1,
+                                size: 16, color: Color(0xFFF59E0B)),
                             const SizedBox(width: 6),
                             Text(
                                 'In Progress (${_filterTasks('in-progress').length})',
@@ -829,7 +851,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Iconsax.tick_circle, size: 16),
+                            const Icon(Iconsax.verify,
+                                size: 16, color: AppColors.success),
                             const SizedBox(width: 6),
                             Text('Done (${_filterTasks('done').length})',
                                 style: const TextStyle(
@@ -869,6 +892,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
   Widget _buildViewModePill({
     required String label,
     required IconData icon,
+    required Color accentColor,
     required bool selected,
     required VoidCallback onTap,
   }) {
@@ -881,17 +905,13 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
           decoration: BoxDecoration(
-            color: selected
-                ? AppColors.primary
-                : Colors.transparent,
+            color: selected ? accentColor : Colors.transparent,
             borderRadius: BorderRadius.circular(9),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon,
-                  size: 15,
-                  color: selected ? Colors.white : AppColors.textSecondary),
+              Icon(icon, size: 15, color: selected ? Colors.white : accentColor),
               const SizedBox(width: 5),
               Text(
                 label,
@@ -908,26 +928,28 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
     );
   }
 
-  Widget _buildScopeFilterChip(
-      String key, String label, Color color, IconData icon) {
-    final isSelected = _scopeFilter == key;
+  Widget _buildFilterChipShell({
+    required bool isSelected,
+    required Color color,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    final isDark = context.isDark;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () => setState(() {
-            _scopeFilter = key;
-            if (key == 'personal') {
-              _projectFilter = null;
-            }
-          }),
+          onTap: onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.15) : context.card,
+              color: isSelected
+                  ? color.withValues(alpha: isDark ? 0.22 : 0.14)
+                  : context.card,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected ? color : context.border,
@@ -937,54 +959,17 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon,
-                    size: 13.5,
-                    color: isSelected ? color : AppColors.textSecondary),
-                const SizedBox(width: 5),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                    color: isSelected ? color : context.textPrimary,
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: color.withValues(
+                        alpha: isSelected ? 0.22 : (isDark ? 0.18 : 0.12)),
+                    borderRadius: BorderRadius.circular(7),
                   ),
+                  child: Icon(icon, size: 13.5, color: color),
                 ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPriorityFilterChip(
-      String key, String label, Color color, IconData icon) {
-    final isSelected = _priorityFilter == key;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => setState(() => _priorityFilter = key),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.15) : context.card,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isSelected ? color : context.border,
-                width: isSelected ? 1.5 : 1,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon,
-                    size: 14,
-                    color: isSelected ? color : AppColors.textSecondary),
-                const SizedBox(width: 6),
+                const SizedBox(width: 7),
                 Text(
                   label,
                   style: TextStyle(
@@ -998,6 +983,33 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildScopeFilterChip(
+      String key, String label, Color color, IconData icon) {
+    return _buildFilterChipShell(
+      isSelected: _scopeFilter == key,
+      color: color,
+      icon: icon,
+      label: label,
+      onTap: () => setState(() {
+        _scopeFilter = key;
+        if (key == 'personal') {
+          _projectFilter = null;
+        }
+      }),
+    );
+  }
+
+  Widget _buildPriorityFilterChip(
+      String key, String label, Color color, IconData icon) {
+    return _buildFilterChipShell(
+      isSelected: _priorityFilter == key,
+      color: color,
+      icon: icon,
+      label: label,
+      onTap: () => setState(() => _priorityFilter = key),
     );
   }
 
@@ -1026,8 +1038,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
             Container(
               padding: const EdgeInsets.all(6),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
+                color: color.withValues(alpha: context.isDark ? 0.2 : 0.12),
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: color.withValues(alpha: 0.22)),
               ),
               child: Icon(icon, color: color, size: 16),
             ),
@@ -1087,8 +1100,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen>
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
+              color: color.withValues(alpha: context.isDark ? 0.2 : 0.12),
               borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withValues(alpha: 0.22)),
             ),
             child: Icon(icon, color: color, size: 22),
           ),
@@ -2294,17 +2308,38 @@ class _CreateTaskSheetState extends State<_CreateTaskSheet> {
             decoration: const InputDecoration(labelText: 'Priority'),
             items: const [
               DropdownMenuItem(
-                  value: 'low',
-                  child: Text('🌱 Low',
-                      maxLines: 1, overflow: TextOverflow.ellipsis)),
+                value: 'low',
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Iconsax.verify, size: 16, color: Color(0xFF10B981)),
+                    SizedBox(width: 8),
+                    Text('Low', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
               DropdownMenuItem(
-                  value: 'medium',
-                  child: Text('⚡ Medium',
-                      maxLines: 1, overflow: TextOverflow.ellipsis)),
+                value: 'medium',
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Iconsax.flash, size: 16, color: Color(0xFFD97706)),
+                    SizedBox(width: 8),
+                    Text('Medium', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
               DropdownMenuItem(
-                  value: 'high',
-                  child: Text('🔥 High',
-                      maxLines: 1, overflow: TextOverflow.ellipsis)),
+                value: 'high',
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Iconsax.danger, size: 16, color: Color(0xFFE11D48)),
+                    SizedBox(width: 8),
+                    Text('High', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
             ],
             onChanged: (v) {
               if (v != null) setState(() => _priority = v);

@@ -88,7 +88,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                   context,
                   title: 'To Do',
                   status: 'to-do',
-                  color: AppColors.primary,
+                  color: const Color(0xFF2563EB),
                   icon: Iconsax.clipboard_text,
                   tasks: widget.todoTasks,
                   isMobile: false,
@@ -101,7 +101,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                   context,
                   title: 'In Progress',
                   status: 'in-progress',
-                  color: AppColors.warning,
+                  color: const Color(0xFFF59E0B),
                   icon: Iconsax.timer_1,
                   tasks: widget.inProgressTasks,
                   isMobile: false,
@@ -115,7 +115,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                   title: 'Done',
                   status: 'done',
                   color: AppColors.success,
-                  icon: Iconsax.tick_circle,
+                  icon: Iconsax.verify,
                   tasks: widget.doneTasks,
                   isMobile: false,
                   cardDragWidth: (constraints.maxWidth - 32) / 3 - 28,
@@ -202,7 +202,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                       context,
                       title: 'To Do',
                       status: 'to-do',
-                      color: AppColors.primary,
+                      color: const Color(0xFF2563EB),
                       icon: Iconsax.clipboard_text,
                       tasks: widget.todoTasks,
                       isMobile: true,
@@ -216,7 +216,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                       context,
                       title: 'In Progress',
                       status: 'in-progress',
-                      color: AppColors.warning,
+                      color: const Color(0xFFF59E0B),
                       icon: Iconsax.timer_1,
                       tasks: widget.inProgressTasks,
                       isMobile: true,
@@ -231,7 +231,7 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                       title: 'Done',
                       status: 'done',
                       color: AppColors.success,
-                      icon: Iconsax.tick_circle,
+                      icon: Iconsax.verify,
                       tasks: widget.doneTasks,
                       isMobile: true,
                       cardDragWidth: laneWidth - 24,
@@ -447,13 +447,20 @@ class _TaskKanbanBoardState extends State<TaskKanbanBoard> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(
-                                highlighted ? Iconsax.direct_inbox : icon,
-                                size: 22,
-                                color: highlighted
-                                    ? color
-                                    : AppColors.textSecondary
-                                        .withValues(alpha: 0.6),
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(
+                                      alpha: highlighted ? 0.18 : 0.10),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  highlighted ? Iconsax.direct_inbox : icon,
+                                  size: 20,
+                                  color: highlighted
+                                      ? color
+                                      : color.withValues(alpha: 0.78),
+                                ),
                               ),
                               const SizedBox(height: 6),
                               Text(

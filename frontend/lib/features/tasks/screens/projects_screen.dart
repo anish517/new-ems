@@ -193,12 +193,16 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                   Container(
                                     padding: const EdgeInsets.all(10),
                                     decoration: BoxDecoration(
-                                      color: AppColors.primary
+                                      color: const Color(0xFF7C3AED)
                                           .withValues(alpha: 0.12),
                                       borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: const Color(0xFF7C3AED)
+                                            .withValues(alpha: 0.22),
+                                      ),
                                     ),
-                                    child: const Icon(Iconsax.briefcase,
-                                        color: AppColors.primary, size: 22),
+                                    child: const Icon(Iconsax.folder_open,
+                                        color: Color(0xFF7C3AED), size: 22),
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(
@@ -227,7 +231,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                                       horizontal: 7,
                                                       vertical: 2),
                                               decoration: BoxDecoration(
-                                                color: AppColors.primary
+                                                color: const Color(0xFF7C3AED)
                                                     .withValues(alpha: 0.12),
                                                 borderRadius:
                                                     BorderRadius.circular(6),
@@ -237,7 +241,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                                 style: const TextStyle(
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w700,
-                                                  color: AppColors.primary,
+                                                  color: Color(0xFF7C3AED),
                                                 ),
                                               ),
                                             ),
@@ -334,8 +338,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                             .withValues(alpha: 0.12),
                                         borderRadius: BorderRadius.circular(16),
                                       ),
-                                      child: const Icon(Iconsax.briefcase,
-                                          color: AppColors.primary, size: 24),
+                                      child: const Icon(Iconsax.folder_open,
+                                          color: Color(0xFF7C3AED), size: 24),
                                     ),
                                     const SizedBox(width: 14),
                                     Expanded(
@@ -365,7 +369,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                                         horizontal: 8,
                                                         vertical: 2),
                                                 decoration: BoxDecoration(
-                                                  color: AppColors.primary
+                                                  color: const Color(0xFF7C3AED)
                                                       .withValues(alpha: 0.12),
                                                   borderRadius:
                                                       BorderRadius.circular(8),
@@ -375,7 +379,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                                                   style: const TextStyle(
                                                     fontSize: 11,
                                                     fontWeight: FontWeight.w700,
-                                                    color: AppColors.primary,
+                                                    color: Color(0xFF7C3AED),
                                                   ),
                                                 ),
                                               ),
@@ -467,17 +471,17 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                 children: [
                   Expanded(
                     child: _buildKpiCard('Ongoing', '$ongoingCount',
-                        Iconsax.play_circle, AppColors.primary, isMobile),
+                        Iconsax.play_circle, const Color(0xFF7C3AED), isMobile),
                   ),
                   SizedBox(width: isMobile ? 8 : 12),
                   Expanded(
                     child: _buildKpiCard('Incomplete', '$incompleteCount',
-                        Iconsax.pause_circle, AppColors.warning, isMobile),
+                        Iconsax.pause_circle, const Color(0xFFF59E0B), isMobile),
                   ),
                   SizedBox(width: isMobile ? 8 : 12),
                   Expanded(
                     child: _buildKpiCard('Completed', '$completeCount',
-                        Iconsax.tick_circle, AppColors.success, isMobile),
+                        Iconsax.verify, AppColors.success, isMobile),
                   ),
                 ],
               ),
@@ -529,13 +533,13 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                           ),
                           const SizedBox(width: 8),
                           _buildTypeFilterChip('all', 'All Models',
-                              AppColors.primary, Iconsax.category),
+                              const Color(0xFF7C3AED), Iconsax.category),
                           _buildTypeFilterChip('monthly', 'Monthly Retainer',
-                              const Color(0xFF8B5CF6), Iconsax.briefcase),
+                              const Color(0xFF2563EB), Iconsax.briefcase),
                           _buildTypeFilterChip('hourly', 'Hourly Billing',
-                              AppColors.warning, Iconsax.flash),
+                              const Color(0xFFD97706), Iconsax.flash),
                           _buildTypeFilterChip('daily', 'Daily Rate',
-                              const Color(0xFF0284C7), Iconsax.calendar),
+                              const Color(0xFF10B981), Iconsax.calendar),
                         ],
                       ),
                     ),
@@ -570,7 +574,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Iconsax.play_circle, size: 16),
+                          const Icon(Iconsax.play_circle,
+                              size: 16, color: Color(0xFF7C3AED)),
                           const SizedBox(width: 6),
                           Text('Ongoing (${_byStatus('ongoing').length})',
                               style: TextStyle(
@@ -584,7 +589,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Iconsax.pause_circle, size: 16),
+                          const Icon(Iconsax.pause_circle,
+                              size: 16, color: Color(0xFFF59E0B)),
                           const SizedBox(width: 6),
                           Text('Incomplete (${_byStatus('incomplete').length})',
                               style: TextStyle(
@@ -598,7 +604,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(Iconsax.tick_circle, size: 16),
+                          const Icon(Iconsax.verify,
+                              size: 16, color: AppColors.success),
                           const SizedBox(width: 6),
                           Text('Completed (${_byStatus('complete').length})',
                               style: TextStyle(
@@ -640,8 +647,16 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Iconsax.folder_open,
-                                  size: 48, color: context.textSecondary),
+                              Container(
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF7C3AED)
+                                      .withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                child: const Icon(Iconsax.folder_open,
+                                    size: 38, color: Color(0xFF7C3AED)),
+                              ),
                               const SizedBox(height: 12),
                               Text(
                                 _searchQuery.isNotEmpty
@@ -691,6 +706,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
   Widget _buildTypeFilterChip(
       String key, String label, Color color, IconData icon) {
     final isSelected = _typeFilter == key;
+    final isDark = context.isDark;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Material(
@@ -700,9 +716,11 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
           onTap: () => setState(() => _typeFilter = key),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.15) : context.card,
+              color: isSelected
+                  ? color.withValues(alpha: isDark ? 0.22 : 0.14)
+                  : context.card,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: isSelected ? color : context.border,
@@ -712,10 +730,17 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon,
-                    size: 14,
-                    color: isSelected ? color : AppColors.textSecondary),
-                const SizedBox(width: 6),
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: color.withValues(
+                        alpha: isSelected ? 0.22 : (isDark ? 0.18 : 0.12)),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(icon, size: 13.5, color: color),
+                ),
+                const SizedBox(width: 7),
                 Text(
                   label,
                   style: TextStyle(
@@ -1249,17 +1274,43 @@ class _CreateProjectDialogState extends ConsumerState<_CreateProjectDialog> {
                 ),
                 items: const [
                   DropdownMenuItem(
-                      value: "monthly",
-                      child: Text("💼 Monthly Retainer",
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    value: "monthly",
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Iconsax.briefcase,
+                            size: 16, color: Color(0xFF2563EB)),
+                        SizedBox(width: 8),
+                        Text("Monthly Retainer",
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
                   DropdownMenuItem(
-                      value: "daily",
-                      child: Text("📅 Daily Rate Billing",
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    value: "daily",
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Iconsax.calendar,
+                            size: 16, color: Color(0xFF10B981)),
+                        SizedBox(width: 8),
+                        Text("Daily Rate Billing",
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
                   DropdownMenuItem(
-                      value: "hourly",
-                      child: Text("⚡ Hourly Billing",
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    value: "hourly",
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Iconsax.flash, size: 16, color: Color(0xFFD97706)),
+                        SizedBox(width: 8),
+                        Text("Hourly Billing",
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
                 ],
                 onChanged: (v) => setState(() => _projectType = v!),
               ),

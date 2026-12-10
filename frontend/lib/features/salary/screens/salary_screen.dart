@@ -340,13 +340,17 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
                                         padding: EdgeInsets.all(
                                             isHeaderTight ? 9 : 12),
                                         decoration: BoxDecoration(
-                                          color: AppColors.primary
+                                          color: const Color(0xFF16A34A)
                                               .withValues(alpha: 0.12),
                                           borderRadius:
                                               BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color: const Color(0xFF16A34A)
+                                                .withValues(alpha: 0.22),
+                                          ),
                                         ),
-                                        child: Icon(Iconsax.wallet_money,
-                                            color: AppColors.primary,
+                                        child: Icon(Iconsax.wallet_3,
+                                            color: const Color(0xFF16A34A),
                                             size: isHeaderTight ? 20 : 24),
                                       ),
                                       const SizedBox(width: 12),
@@ -373,7 +377,7 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
                                                       horizontal: 7,
                                                       vertical: 2),
                                               decoration: BoxDecoration(
-                                                color: AppColors.primary
+                                                color: const Color(0xFF16A34A)
                                                     .withValues(alpha: 0.12),
                                                 borderRadius:
                                                     BorderRadius.circular(8),
@@ -383,7 +387,7 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
                                                 style: const TextStyle(
                                                   fontSize: 10.5,
                                                   fontWeight: FontWeight.w700,
-                                                  color: AppColors.primary,
+                                                  color: Color(0xFF16A34A),
                                                 ),
                                               ),
                                             ),
@@ -1542,15 +1546,20 @@ class _SalaryScreenState extends ConsumerState<SalaryScreen>
           child: Column(
             children: [
               _InfoRow(Iconsax.calendar_tick, 'Days Present',
-                  '${_myNetSalary?['no_of_days_present'] ?? '—'} days'),
+                  '${_myNetSalary?['no_of_days_present'] ?? '—'} days',
+                  color: const Color(0xFF10B981)),
               _InfoRow(Iconsax.sun_1, 'Public Holidays',
-                  '${_myNetSalary?['holidays'] ?? '—'} days'),
+                  '${_myNetSalary?['holidays'] ?? '—'} days',
+                  color: const Color(0xFF0891B2)),
               _InfoRow(Iconsax.calendar_remove, 'Paid Leaves',
-                  '${_myNetSalary?['paid_leaves'] ?? '—'} days'),
+                  '${_myNetSalary?['paid_leaves'] ?? '—'} days',
+                  color: const Color(0xFF16A34A)),
               _InfoRow(Iconsax.calendar_remove, 'Unpaid Leaves',
-                  '${_myNetSalary?['unpaid_leaves'] ?? '—'} days'),
+                  '${_myNetSalary?['unpaid_leaves'] ?? '—'} days',
+                  color: const Color(0xFFF97316)),
               _InfoRow(Iconsax.clock, 'Half Leaves',
-                  '${_myNetSalary?['half_leaves'] ?? '—'} days'),
+                  '${_myNetSalary?['half_leaves'] ?? '—'} days',
+                  color: const Color(0xFFD97706)),
             ],
           ),
         ),
@@ -2896,27 +2905,38 @@ class _PayslipItem extends StatelessWidget {
 class _InfoRow extends StatelessWidget {
   final IconData icon;
   final String label, value;
-  const _InfoRow(this.icon, this.label, this.value);
+  final Color? color;
+  const _InfoRow(this.icon, this.label, this.value, {this.color});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 12),
-        child: Row(
-          children: [
-            Icon(icon, size: 17, color: AppColors.primary),
-            const SizedBox(width: 10),
-            Expanded(
-                child: Text(label,
-                    style:
-                        TextStyle(color: context.textPrimary, fontSize: 13))),
-            Text(value,
-                style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    color: context.textPrimary,
-                    fontSize: 13)),
-          ],
-        ),
-      );
+  Widget build(BuildContext context) {
+    final c = color ?? AppColors.primary;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: c.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, size: 15, color: c),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Text(label,
+                  style: TextStyle(color: context.textPrimary, fontSize: 13))),
+          Text(value,
+              style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: context.textPrimary,
+                  fontSize: 13)),
+        ],
+      ),
+    );
+  }
 }
 
 class _TransactionTile extends StatelessWidget {
