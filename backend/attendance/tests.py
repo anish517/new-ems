@@ -1205,8 +1205,8 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
             self.assertEqual(res_late.status_code, status.HTTP_403_FORBIDDEN)
             self.assertIn('05:00 pm', res_late.data['error'].lower())
 
-            # 09:30 AM (Remote/WFH within window) -> 200 OK
-            mock_dt.now.return_value = real_ndt(2083, 8, 25, 9, 30, 0)
+            # 08:55 AM (5 min early grace before 09:00 AM -> 200 OK)
+            mock_dt.now.return_value = real_ndt(2083, 8, 25, 8, 55, 0)
             res_ok = self.client.post('/api/attendance/check-in/', {
                 'latitude': self.home_lat,
                 'longitude': self.home_lng,
@@ -1288,33 +1288,26 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
         self.assertIn('Total Overtime (Month)', csv_text)
         self.assertIn('25m', csv_text)
 
-    def test_auto_checkout_command_fallback_and_historical_guard(self):
-        """Auto mode allows early manual checkout, closes past-shift sessions via command & fallback, and preserves older history."""
+    def test_foreground_geofenced_auto_checkout_overtime_and_no_blind_server_close(self):
+        """Auto mode requires foreground GPS-verified checkout (no blind 5 PM server close) and records Overtime past grace."""
         import nepali_datetime
         from unittest.mock import patch
         from django.core.management import call_command
 
-        day_before_enable = nepali_date(2083, 8, 18)
         enabled_day = nepali_date(2083, 8, 20)
-        next_day = nepali_date(2083, 8, 21)
-
-        # Pre-feature forgotten session (before auto_checkout_enabled_since) must stay untouched
-        old_att = Attendance.objects.create(
-            organization=self.org, employee=self.emp, date=day_before_enable, is_remote=False
-        )
-        old_cio = CheckInOut.objects.create(attendance=old_att, check_in=time(9, 0), check_out=None)
 
         self.org_settings.checkout_mode = 'auto'
         self.org_settings.enforce_check_in_window = True
         self.org_settings.check_in_time = time(9, 0)
         self.org_settings.check_out_time = time(17, 0)
+        self.org_settings.overtime_grace_minutes = 10
         self.org_settings.auto_checkout_enabled_since = enabled_day
         self.org_settings.save()
 
         self.client.force_authenticate(user=self.emp_user)
         real_ndt = nepali_datetime.datetime
 
-        # 1. Early manual checkout at 13:00 still works cleanly
+        # 1. Early manual checkout at 13:00 works cleanly
         with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
             mock_dt.now.return_value = real_ndt(2083, 8, 20, 9, 10, 0)
             self.assertEqual(
@@ -1325,46 +1318,53 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
             early_co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
             self.assertEqual(early_co.status_code, status.HTTP_200_OK)
             self.assertFalse(early_co.data['is_auto_checked_out'])
+            self.assertEqual(early_co.data['overtime_minutes'], 0)
 
-            # Check back in at 14:00 and leave session open past 17:00
+            # Check back in at 14:00 and keep session open past 17:00
             mock_dt.now.return_value = real_ndt(2083, 8, 20, 14, 0, 0)
             self.assertEqual(
                 self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
                 status.HTTP_200_OK,
             )
 
-        # 2. Management command closes open session at exact 17:00:00 (no app open required)
-        with patch('attendance.schedule_utils.nepali_datetime.datetime') as mock_util_dt:
-            mock_util_dt.now.return_value = real_ndt(2083, 8, 20, 17, 5, 0)
-            call_command('process_auto_checkout')
-
+        # 2. Management command does NOT blindly close open session at 17:05
+        call_command('process_auto_checkout')
         day_att = Attendance.objects.get(employee=self.emp, date=enabled_day)
         last_cio = day_att.check_ins_outs.order_by('id').last()
-        self.assertEqual(last_cio.check_out, time(17, 0))
-        self.assertTrue(last_cio.is_auto_checked_out)
-        self.assertEqual(last_cio.overtime_minutes, 0)
+        self.assertIsNone(last_cio.check_out)
+        self.assertFalse(last_cio.is_auto_checked_out)
 
-        # Pre-feature historical session was NOT overwritten
-        old_cio.refresh_from_db()
-        self.assertIsNone(old_cio.check_out)
-        self.assertFalse(old_cio.is_auto_checked_out)
-
-        # 3. Deterministic fallback on today-status closes open session after 17:00 even without cron
-        next_att = Attendance.objects.create(
-            organization=self.org, employee=self.emp, date=next_day, is_remote=False
-        )
-        next_cio = CheckInOut.objects.create(attendance=next_att, check_in=time(9, 30), check_out=None)
-
+        # 3. At 17:15, today-status stays checked in AND shows live Overtime (+15m OT) even in Auto Mode
         with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
-            mock_dt.now.return_value = real_ndt(2083, 8, 21, 17, 15, 0)
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 17, 15, 0)
             st_res = self.client.get('/api/attendance/today-status/')
             self.assertEqual(st_res.status_code, status.HTTP_200_OK)
-            self.assertFalse(st_res.data['is_checked_in'])
-            self.assertTrue(st_res.data['is_auto_checked_out_today'])
+            self.assertTrue(st_res.data['is_checked_in'])
+            self.assertEqual(st_res.data['overtime_minutes_today'], 15)
+            self.assertTrue(st_res.data['is_overtime_today'])
 
-        next_cio.refresh_from_db()
-        self.assertEqual(next_cio.check_out, time(17, 0))
-        self.assertTrue(next_cio.is_auto_checked_out)
+            # 4. Foreground auto check-out from outside office geofence is rejected (403)
+            far_co = self.client.post(
+                '/api/attendance/check-out/',
+                {'latitude': 27.6000, 'longitude': 85.2000, 'is_auto': True},
+            )
+            self.assertEqual(far_co.status_code, status.HTTP_403_FORBIDDEN)
+
+            # 5. Foreground auto check-out inside office geofence at 17:25 succeeds with Auto flag & +25m OT
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 17, 25, 0)
+            auto_co = self.client.post(
+                '/api/attendance/check-out/',
+                {'latitude': self.office_lat, 'longitude': self.office_lng, 'is_auto': True},
+            )
+            self.assertEqual(auto_co.status_code, status.HTTP_200_OK)
+            self.assertTrue(auto_co.data['is_auto_checked_out'])
+            self.assertEqual(auto_co.data['overtime_minutes'], 25)
+            self.assertTrue(auto_co.data['is_overtime'])
+
+        last_cio.refresh_from_db()
+        self.assertEqual(last_cio.check_out, time(17, 25))
+        self.assertTrue(last_cio.is_auto_checked_out)
+        self.assertEqual(last_cio.overtime_minutes, 25)
 
     def test_correction_request_bypasses_live_window_and_calculates_overtime(self):
         """Admin-approved correction request succeeds even outside live shift hours and computes OT."""
@@ -1586,7 +1586,7 @@ class WorkActivityLogTests(TestCase):
         self.assertEqual(act1.duration_minutes, 30)
         self.assertTrue(act1.auto_closed)
 
-        # 2. Auto Check-Out also auto-closes open break at 17:00
+        # 2. Foreground Auto Check-Out also auto-closes open break and records Overtime
         self.org_settings.checkout_mode = 'auto'
         self.org_settings.auto_checkout_enabled_since = nepali_date(2083, 8, 23)
         self.org_settings.save()
@@ -1600,16 +1600,24 @@ class WorkActivityLogTests(TestCase):
             mock_dt.now.return_value = real_ndt(2083, 8, 23, 16, 40, 0)
             self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'lunch'}).status_code, status.HTTP_201_CREATED)
 
-            # At 17:10 today-status triggers Auto Check-Out at 17:00 AND auto-closes lunch at 17:00
-            mock_dt.now.return_value = real_ndt(2083, 8, 23, 17, 10, 0)
+            # Foreground Auto Check-Out at 17:15 inside geofence auto-closes lunch at 17:15 AND records +15m OT
+            mock_dt.now.return_value = real_ndt(2083, 8, 23, 17, 15, 0)
+            co_res = self.client.post(
+                '/api/attendance/check-out/',
+                {'latitude': self.office_lat, 'longitude': self.office_lng, 'is_auto': True},
+            )
+            self.assertEqual(co_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(co_res.data['is_auto_checked_out'])
+            self.assertEqual(co_res.data['overtime_minutes'], 15)
+
             st_res = self.client.get('/api/attendance/today-status/')
             self.assertFalse(st_res.data['is_checked_in'])
             self.assertIsNone(st_res.data['active_activity'])
-            self.assertEqual(st_res.data['today_break_minutes'], 20)
+            self.assertEqual(st_res.data['today_break_minutes'], 35)
 
         act2 = WorkActivityLog.objects.get(employee=self.emp, date=nepali_date(2083, 8, 23))
-        self.assertEqual(act2.end_time, time(17, 0))
-        self.assertEqual(act2.duration_minutes, 20)
+        self.assertEqual(act2.end_time, time(17, 15))
+        self.assertEqual(act2.duration_minutes, 35)
         self.assertTrue(act2.auto_closed)
 
 

@@ -28,16 +28,8 @@ def start():
         id='calendar_reminders_job', 
         replace_existing=True
     )
-    # Process auto check-outs every 5 minutes (complements cPanel cron in production)
-    scheduler.add_job(
-        run_auto_checkout_command,
-        'interval',
-        minutes=5,
-        id='attendance_auto_checkout_job',
-        replace_existing=True
-    )
     scheduler.start()
-    print("[Scheduler] Started successfully: Calendar reminders (00:01 daily) & Auto check-out (every 5 min).")
+    print("[Scheduler] Started successfully: Calendar reminders (00:01 daily).")
     
     # Shut down scheduler gracefully when Django exits
     atexit.register(lambda: scheduler.shutdown(wait=False))

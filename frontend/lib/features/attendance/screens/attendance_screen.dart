@@ -102,6 +102,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _enforceCheckInWindow = false;
   String? _shiftCheckInTime;
   String? _shiftCheckOutTime;
+  int _overtimeGraceMinutes = 10;
   bool _isWithinCheckInWindow = true;
   String? _checkInWindowMessage;
   bool _isAutoCheckedOutToday = false;
@@ -146,6 +147,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   Timer? _autoCheckInTimer;
   bool _autoInFlight = false;
   bool _hasPromptedAutoCheckIn = true;
+  bool _hasPromptedAutoCheckOut = true;
+  String _lastAutoPromptDay = '';
+
+  String _todayKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month}-${now.day}';
+  }
 
   @override
   void initState() {
@@ -163,8 +171,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     });
     WidgetsBinding.instance.addObserver(this);
     _loadAll().then((_) {
+      _lastAutoPromptDay = _todayKey();
       _hasPromptedAutoCheckIn = false;
-      _attemptAutoCheckIn();
+      _hasPromptedAutoCheckOut = false;
+      _attemptAutoAttendance();
     });
   }
 
@@ -226,7 +236,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _loadDailyHistory(),
           _loadMyRemoteStatus(),
         ]).then((_) {
-          _attemptAutoCheckIn();
+          _attemptAutoAttendance();
         });
       }
     }
@@ -239,9 +249,33 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     if (start == null || end == null) return false;
     final now = DateTime.now();
     final nowMins = now.hour * 60 + now.minute;
-    final startMins = start.hour * 60 + start.minute;
+    // Allow Auto Check-In up to 5 minutes early (e.g. 09:25 AM for a 09:30 AM shift)
+    final startMins = ((start.hour * 60 + start.minute) - 5).clamp(0, 1439);
     final endMins = end.hour * 60 + end.minute;
     return nowMins >= startMins && nowMins <= endMins;
+  }
+
+  bool _isNowAtOrAfterShiftEnd() {
+    final end = _parseTimeOfDay(_shiftCheckOutTime);
+    if (end == null) return false;
+    final now = DateTime.now();
+    final nowMins = now.hour * 60 + now.minute;
+    final endMins = end.hour * 60 + end.minute;
+    return nowMins >= endMins;
+  }
+
+  Future<void> _attemptAutoAttendance() async {
+    final dayKey = _todayKey();
+    if (_lastAutoPromptDay != dayKey) {
+      _lastAutoPromptDay = dayKey;
+      _hasPromptedAutoCheckIn = false;
+      _hasPromptedAutoCheckOut = false;
+    }
+    if (!_isCheckedIn && !_hasCheckedOutToday) {
+      await _attemptAutoCheckIn();
+    } else if (_isCheckedIn && _isNowAtOrAfterShiftEnd()) {
+      await _attemptAutoCheckOut();
+    }
   }
 
   bool _isPositionWithinAllowedGeofence(Position pos) {
@@ -359,7 +393,118 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       if (!mounted) return;
       final msg = ApiService.getErrorMessage(e);
       if (!msg.toLowerCase().contains('radius')) {
-        _showSnack('⚠️ Auto check-in skipped: $msg', AppColors.warning);
+        _showSnack('Auto check-in skipped: $msg', AppColors.warning);
+      }
+      await _loadTodayStatus();
+    }
+  }
+
+  Future<void> _attemptAutoCheckOut() async {
+    if (!mounted || _autoInFlight || _isLoading || _hasPromptedAutoCheckOut) {
+      return;
+    }
+    final isAdmin = ref.read(currentUserProvider)?.canManage ?? false;
+    if (isAdmin) return;
+    if (_checkoutMode != 'auto') return;
+    if (!_isCheckedIn) return;
+    if (!_isNowAtOrAfterShiftEnd()) return;
+
+    _autoInFlight = true;
+    try {
+      await ref.read(orgSettingsProvider.notifier).loadSettings();
+      if (!mounted) return;
+
+      Position pos;
+      try {
+        pos = await _getLocation();
+      } catch (_) {
+        return; // Location unavailable/denied — stay silent, user can tap manual Clock Out
+      }
+      if (!mounted) return;
+      if (!_isPositionWithinAllowedGeofence(pos)) {
+        return; // Outside office & active WFH geofence — do not auto check out
+      }
+
+      _hasPromptedAutoCheckOut = true;
+      _autoCheckInTimer?.cancel();
+      bool cancelled = false;
+      final completer = Completer<void>();
+
+      final end = _parseTimeOfDay(_shiftCheckOutTime);
+      int previewOt = 0;
+      if (end != null) {
+        final now = DateTime.now();
+        final diff = (now.hour * 60 + now.minute) - (end.hour * 60 + end.minute);
+        if (diff > _overtimeGraceMinutes) {
+          previewOt = diff;
+        }
+      }
+      final toastText = previewOt > 0
+          ? 'Auto Mode: Checking you out (+${previewOt}m Overtime)…'
+          : 'Auto Mode: Shift ended — checking you out within geofence…';
+
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(toastText),
+        duration: const Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: 'CANCEL',
+          onPressed: () {
+            cancelled = true;
+            _autoCheckInTimer?.cancel();
+            if (!completer.isCompleted) completer.complete();
+          },
+        ),
+      ));
+
+      _autoCheckInTimer = Timer(const Duration(seconds: 5), () async {
+        if (!cancelled && mounted && _isCheckedIn) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          await _performAutoCheckOut(pos);
+        }
+        if (!completer.isCompleted) completer.complete();
+      });
+
+      await completer.future;
+    } finally {
+      _autoInFlight = false;
+    }
+  }
+
+  Future<void> _performAutoCheckOut(Position pos) async {
+    try {
+      final res = await ApiService().post(AppConstants.checkOut, data: {
+        'latitude': pos.latitude.toString(),
+        'longitude': pos.longitude.toString(),
+        'is_auto': true,
+      });
+      if (!mounted) return;
+      final otMins = ((res.data['overtime_minutes'] ?? 0) as num).toInt();
+      final otLabel = (res.data['overtime_label'] ?? '').toString();
+      final outTime = res.data['check_out_time']?.toString().split('.').first;
+      setState(() {
+        _isCheckedIn = false;
+        _hasCheckedOutToday = true;
+        _isAutoCheckedOutToday = res.data['is_auto_checked_out'] == true;
+        _overtimeMinutesToday = otMins;
+        _overtimeLabelToday = otLabel;
+        _lastAction = 'Auto checked out at ${outTime ?? '--:--'}';
+      });
+      _showSnack(
+        otMins > 0
+            ? 'Auto checked out! Overtime recorded (${otLabel.isNotEmpty ? otLabel : '+${otMins}m OT'})'
+            : 'Auto checked out — see you tomorrow!',
+        AppColors.success,
+      );
+      await _loadTodayStatus();
+      await _loadStats();
+      await _loadDailyHistory();
+    } catch (e) {
+      if (!mounted) return;
+      final msg = ApiService.getErrorMessage(e);
+      if (!msg.toLowerCase().contains('radius')) {
+        _showSnack('Auto check-out skipped: $msg', AppColors.warning);
       }
       await _loadTodayStatus();
     }
@@ -406,6 +551,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _enforceCheckInWindow = d['enforce_check_in_window'] == true;
           _shiftCheckInTime = d['check_in_time_window']?.toString();
           _shiftCheckOutTime = d['check_out_time_window']?.toString();
+          _overtimeGraceMinutes =
+              ((d['overtime_grace_minutes'] ?? 10) as num).toInt();
           _isWithinCheckInWindow = d['is_within_check_in_window'] != false;
           _checkInWindowMessage = d['check_in_window_message']?.toString();
           _isAutoCheckedOutToday = d['is_auto_checked_out_today'] == true;
@@ -5023,7 +5170,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       value: 'auto',
                       title: 'Auto Mode (Auto In & Out)',
                       subtitle:
-                          'Auto Check-In on app open inside geofence during shift hours & server Auto Check-Out at Check-Out Time.',
+                          'Auto Check-In (shift hours) & Auto Check-Out (at/after Check-Out Time) when opening Attendance inside geofence. Tracks Overtime.',
                       icon: Iconsax.autobrightness,
                       color: AppColors.primary,
                     );
@@ -5160,22 +5307,21 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                   ),
                 ),
 
-                if (_settingsCheckoutMode == 'manual') ...[
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _overtimeGraceCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Overtime Grace Period (Minutes)',
-                      hintText: 'e.g. 10',
-                      helperText:
-                          'Manual check-outs exceeding Check-Out Time + grace minutes are flagged as Overtime (counted from Check-Out Time).',
-                      helperMaxLines: 2,
-                      prefixIcon: Icon(Iconsax.timer_start, size: 18),
-                    ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _overtimeGraceCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Overtime Grace Period (Minutes)',
+                    hintText: 'e.g. 10',
+                    helperText:
+                        'Check-outs exceeding Check-Out Time + grace minutes are flagged as Overtime (counted from Check-Out Time) in both modes.',
+                    helperMaxLines: 2,
+                    prefixIcon: Icon(Iconsax.timer_start, size: 18),
                   ),
-                ] else ...[
-                  const SizedBox(height: 8),
+                ),
+                if (_settingsCheckoutMode == 'auto') ...[
+                  const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -5192,7 +5338,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                         SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'In Auto Mode, employees opening Attendance inside the office/WFH geofence during shift hours are auto checked-in (with 5s cancel), and open sessions are auto checked-out on the server at Check-Out Time (early manual out allowed). Switch to Manual Mode to track Overtime.',
+                            'In Auto Mode, opening Attendance inside the office/WFH geofence automatically checks staff in during shift hours and checks them out at or after Check-Out Time (with a 5s Cancel button). Sessions are never closed while outside geofence, and check-outs past grace record Overtime.',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,

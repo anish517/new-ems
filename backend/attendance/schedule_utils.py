@@ -49,11 +49,14 @@ def compute_overtime_minutes(
     return max(1, int(diff_seconds // 60))
 
 
+_AUTO_CHECKIN_EARLY_GRACE_MINUTES = 5
+
+
 def is_within_check_in_window(
     now_time: _py_dt.time, org_settings
 ) -> tuple[bool, str | None]:
     """
-    Validates whether `now_time` falls within [check_in_time, check_out_time]
+    Validates whether `now_time` falls within [check_in_time - 5m, check_out_time]
     when `enforce_check_in_window` is enabled on OrganizationSettings.
     """
     if not org_settings or not getattr(org_settings, "enforce_check_in_window", False):
@@ -62,14 +65,21 @@ def is_within_check_in_window(
     end = getattr(org_settings, "check_out_time", None)
     if not start or not end:
         return True, None
-    if start <= now_time <= end:
+    start_dt = _py_dt.datetime.combine(_BASE_DAY, start)
+    early_dt = start_dt - _py_dt.timedelta(minutes=_AUTO_CHECKIN_EARLY_GRACE_MINUTES)
+    early_start = (
+        early_dt.time()
+        if early_dt.date() == _BASE_DAY
+        else _py_dt.time(0, 0, 0)
+    )
+    if early_start <= now_time <= end:
         return True, None
     return (
         False,
         (
-            f"Check-in is only allowed between {format_time_12h(start)} and "
-            f"{format_time_12h(end)}. Current time ({format_time_12h(now_time)}) "
-            f"is outside the configured shift window."
+            f"Check-in is only allowed from {format_time_12h(early_start)} "
+            f"(5 min before {format_time_12h(start)}) to {format_time_12h(end)}. "
+            f"Current time ({format_time_12h(now_time)}) is outside the configured shift window."
         ),
     )
 
@@ -82,96 +92,14 @@ def _sync_auto_checkout_scope(
     send_notifications: bool = True,
 ) -> int:
     """
-    Deterministically auto-closes open CheckInOut sessions when org_settings
-    is in 'auto' checkout_mode and scheduled check_out_time has passed.
-    Race-safe via atomic conditional update (`check_out__isnull=True`).
+    Server-side blind auto check-out is intentionally disabled.
+
+    Auto Check-Out is performed only in the foreground app while inside the
+    configured office or active WFH geofence, so employees who leave early
+    without clocking out are never credited with a full shift and employees
+    working past Check-Out Time + grace period accurately accrue Overtime.
     """
-    if not org_settings:
-        return 0
-    if getattr(org_settings, "checkout_mode", "manual") != "auto":
-        return 0
-    scheduled_checkout = getattr(org_settings, "check_out_time", None)
-    if scheduled_checkout is None:
-        return 0
-
-    now_np = now_np or nepali_datetime.datetime.now()
-    today = now_np.date()
-    now_time = now_np.time()
-
-    enabled_since = getattr(org_settings, "auto_checkout_enabled_since", None)
-    include_today = now_time >= scheduled_checkout
-    include_past = bool(enabled_since and enabled_since < today)
-
-    if not include_today and not include_past:
-        return 0
-
-    from attendance.models import CheckInOut
-
-    date_filter = Q()
-    if include_today:
-        date_filter |= Q(attendance__date=today)
-    if include_past:
-        date_filter |= Q(attendance__date__gte=enabled_since, attendance__date__lt=today)
-
-    qs = (
-        CheckInOut.objects.filter(
-            date_filter,
-            check_in__isnull=False,
-            check_out__isnull=True,
-            check_in__lte=scheduled_checkout,
-        )
-        .select_related("attendance", "attendance__employee", "attendance__employee__user")
-    )
-    if employee is not None:
-        qs = qs.filter(attendance__employee=employee)
-    elif organization is not None:
-        qs = qs.filter(attendance__organization=organization)
-    else:
-        qs = qs.filter(attendance__organization=org_settings.organization)
-
-    closed_count = 0
-    formatted_time = format_time_12h(scheduled_checkout)
-
-    for cio in qs:
-        updated = CheckInOut.objects.filter(
-            pk=cio.pk, check_out__isnull=True
-        ).update(
-            check_out=scheduled_checkout,
-            is_auto_checked_out=True,
-            overtime_minutes=0,
-        )
-        if updated == 1:
-            closed_count += 1
-            # Auto-close any open break/activity for this employee on that day
-            try:
-                close_open_activities_for_employee(
-                    cio.attendance.employee,
-                    cio.attendance.date,
-                    scheduled_checkout,
-                    auto_closed=True,
-                )
-            except Exception:
-                pass
-            if send_notifications:
-                try:
-                    emp = cio.attendance.employee
-                    if emp and emp.user:
-                        from notification.fcm import notify_user
-
-                        notify_user(
-                            user=emp.user,
-                            notification_type="attendance",
-                            title="Automatic Check-Out",
-                            body=(
-                                f"You were automatically checked out at {formatted_time} "
-                                f"for {cio.attendance.date}."
-                            ),
-                            reference_id=cio.attendance_id,
-                        )
-                except Exception:
-                    pass
-
-    return closed_count
+    return 0
 
 
 def sync_auto_checkout_for_employee(

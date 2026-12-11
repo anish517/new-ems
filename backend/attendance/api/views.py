@@ -360,26 +360,6 @@ class CheckOut(APIView):
         # ── Load Global Settings (master switches + geolocation + schedule) ───
         now_np = nepali_datetime.datetime.now()
         org_settings = OrganizationSettings.objects.filter(organization=organization).first()
-        closed_auto = sync_auto_checkout_for_employee(
-            request.user.employee, org_settings=org_settings, now_np=now_np
-        )
-        if closed_auto > 0 and org_settings and org_settings.check_out_time:
-            has_still_open = CheckInOut.objects.filter(
-                attendance__employee=request.user.employee,
-                attendance__date=now_np.date(),
-                check_out__isnull=True,
-            ).exists()
-            if not has_still_open:
-                return Response(
-                    {
-                        'error': (
-                            f'Your session was already automatically checked out at '
-                            f'{format_time_12h(org_settings.check_out_time)}.'
-                        ),
-                        'is_auto_checked_out': True,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
 
         enable_remote = org_settings.enable_remote_attendance if org_settings else True
         allowed_radius = (org_settings.allowed_attendance_radius or 100) if org_settings else 100
@@ -459,8 +439,18 @@ class CheckOut(APIView):
             request.user.employee, now_np.date(), check_in.check_out, auto_closed=True
         )
 
-        # Compute & persist overtime in Manual Check-Out mode
-        if org_settings and org_settings.checkout_mode == 'manual' and org_settings.check_out_time:
+        # Mark foreground geofenced auto check-out & compute overtime (applies in both Auto and Manual modes)
+        raw_is_auto = request.data.get('is_auto', False)
+        is_auto_flag = (
+            raw_is_auto is True
+            or str(raw_is_auto).strip().lower() in ('1', 'true', 'yes')
+        )
+        updated_fields = []
+        if is_auto_flag and org_settings and org_settings.checkout_mode == 'auto':
+            check_in.is_auto_checked_out = True
+            updated_fields.append('is_auto_checked_out')
+
+        if org_settings and org_settings.check_out_time:
             ot_mins = compute_overtime_minutes(
                 check_in.check_out,
                 org_settings.check_out_time,
@@ -468,7 +458,10 @@ class CheckOut(APIView):
             )
             if ot_mins > 0:
                 check_in.overtime_minutes = ot_mins
-                check_in.save(update_fields=['overtime_minutes'])
+                updated_fields.append('overtime_minutes')
+
+        if updated_fields:
+            check_in.save(update_fields=updated_fields)
 
         return Response({
             "check_out_time": check_in.check_out,
@@ -620,7 +613,6 @@ class TodayAttendanceStatusAPIView(APIView):
         if (
             open_checkin is not None
             and org_settings
-            and org_settings.checkout_mode == 'manual'
             and org_settings.check_out_time
         ):
             live_ot = compute_overtime_minutes(
@@ -762,7 +754,6 @@ class AttendanceListAPIView(APIView):
             if (
                 timing['is_active_today']
                 and org_settings
-                and org_settings.checkout_mode == 'manual'
                 and org_settings.check_out_time
             ):
                 live_ot = compute_overtime_minutes(
@@ -1592,13 +1583,12 @@ class AdminCorrectionRequestActionAPIView(APIView):
                     req_obj.requested_check_out = cout
                     req_obj.save(update_fields=['requested_check_out'])
 
-                # Compute overtime for approved correction when in Manual Check-Out mode
+                # Compute overtime for approved correction whenever Check-Out Time is configured
                 corr_ot_mins = 0
                 org_settings = OrganizationSettings.objects.filter(organization=org).first()
                 if (
                     cout
                     and org_settings
-                    and org_settings.checkout_mode == 'manual'
                     and org_settings.check_out_time
                 ):
                     corr_ot_mins = compute_overtime_minutes(

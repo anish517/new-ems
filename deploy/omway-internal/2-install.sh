@@ -25,11 +25,12 @@ echo "== migrate + collectstatic"
 su omway -c "cd /srv/ems/app && /srv/ems/venv/bin/python manage.py migrate --noinput && /srv/ems/venv/bin/python manage.py collectstatic --noinput | tail -1"
 
 echo "== systemd"
-install -m 644 deploy/ems-gunicorn.service deploy/ems-reminders.service deploy/ems-reminders.timer deploy/ems-autocheckout.service deploy/ems-autocheckout.timer /etc/systemd/system/
+install -m 644 deploy/ems-gunicorn.service deploy/ems-reminders.service deploy/ems-reminders.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable -q ems-gunicorn.service ems-reminders.timer ems-autocheckout.timer
+systemctl disable --now ems-autocheckout.timer ems-autocheckout.service 2>/dev/null || true
+systemctl enable -q ems-gunicorn.service ems-reminders.timer
 systemctl restart ems-gunicorn.service
-systemctl start ems-reminders.timer ems-autocheckout.timer
+systemctl start ems-reminders.timer
 
 echo "== nginx"
 install -m 644 deploy/nginx-ems.conf /etc/nginx/sites-available/ems
@@ -37,6 +38,6 @@ ln -sfn /etc/nginx/sites-available/ems /etc/nginx/sites-enabled/ems
 nginx -t && systemctl reload nginx
 
 echo "== status"
-systemctl is-active ems-gunicorn.service ems-reminders.timer ems-autocheckout.timer nginx
+systemctl is-active ems-gunicorn.service ems-reminders.timer nginx
 ls -la /srv/ems/run/
 free -m | sed -n 2p
