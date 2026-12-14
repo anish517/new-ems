@@ -1621,6 +1621,70 @@ class WorkActivityLogTests(TestCase):
         self.assertTrue(act2.auto_closed)
 
 
+class AttendanceDeduplicationAndUniquenessTests(TestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(name='Dedup Org')
+        self.dept = Department.objects.create(organization=self.org, department_name='Engineering')
+        self.post = Post.objects.create(department=self.dept, title='Engineer')
+        self.user = Account.objects.create(
+            email='dedup@test.com', first_name='Dedup', last_name='User'
+        )
+        self.emp = Employee.objects.create(user=self.user, post=self.post)
+
+    def test_unique_active_attendance_constraint_and_soft_delete(self):
+        from django.db import IntegrityError, transaction
+
+        day = nepali_date(2083, 8, 23)
+        att1 = Attendance.objects.create(organization=self.org, employee=self.emp, date=day)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Attendance.objects.create(organization=self.org, employee=self.emp, date=day)
+
+        # Soft-deleting the first row allows creating a new active row for the same day
+        att1.delete()
+        att2 = Attendance.objects.create(organization=self.org, employee=self.emp, date=day)
+        self.assertIsNotNone(att2.pk)
+
+    def test_dedup_removes_phantom_open_checkinout_preserves_multi_session(self):
+        from importlib import import_module
+        from django.apps import apps
+
+        mig = import_module(
+            'attendance.migrations.0017_deduplicate_attendance_and_unique_constraint'
+        )
+        day24 = nepali_date(2083, 8, 24)
+        att = Attendance.objects.create(organization=self.org, employee=self.emp, date=day24)
+
+        # Phantom open CheckInOut created within 1s of the closed session (24 Mangsir bug)
+        closed_morning = CheckInOut.objects.create(
+            attendance=att,
+            check_in=time(9, 15, 47),
+            check_out=time(17, 0, 0),
+            is_auto_checked_out=True,
+        )
+        phantom_open = CheckInOut.objects.create(
+            attendance=att,
+            check_in=time(9, 15, 47),
+            check_out=None,
+        )
+        # Distinct afternoon overtime/second session (>10s apart) must be preserved
+        second_session = CheckInOut.objects.create(
+            attendance=att,
+            check_in=time(18, 0, 0),
+            check_out=time(20, 0, 0),
+        )
+
+        mig.deduplicate_attendance_and_checkins(apps, None)
+
+        remaining_ids = list(
+            CheckInOut.objects.filter(attendance=att).order_by('id').values_list('id', flat=True)
+        )
+        self.assertEqual(remaining_ids, [closed_morning.id, second_session.id])
+        self.assertFalse(CheckInOut.objects.filter(pk=phantom_open.pk).exists())
+
+
+
 
 
 

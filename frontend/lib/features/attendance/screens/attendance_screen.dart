@@ -145,6 +145,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
   int _selectedAdminTab = 0;
   Timer? _autoCheckInTimer;
+  Completer<void>? _autoPromptCompleter;
+  bool _autoCancelled = false;
   bool _autoInFlight = false;
   bool _hasPromptedAutoCheckIn = true;
   bool _hasPromptedAutoCheckOut = true;
@@ -153,6 +155,19 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   String _todayKey() {
     final now = DateTime.now();
     return '${now.year}-${now.month}-${now.day}';
+  }
+
+  void _cancelPendingAutoTimer({bool clearBanner = true}) {
+    _autoCancelled = true;
+    _autoCheckInTimer?.cancel();
+    _autoCheckInTimer = null;
+    if (clearBanner && mounted) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
+    if (_autoPromptCompleter != null && !_autoPromptCompleter!.isCompleted) {
+      _autoPromptCompleter!.complete();
+    }
+    _autoPromptCompleter = null;
   }
 
   @override
@@ -181,7 +196,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _autoCancelled = true;
     _autoCheckInTimer?.cancel();
+    if (_autoPromptCompleter != null && !_autoPromptCompleter!.isCompleted) {
+      _autoPromptCompleter!.complete();
+    }
     _adminTabs.dispose();
     _officeLatCtrl.dispose();
     _officeLngCtrl.dispose();
@@ -338,31 +357,34 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       }
 
       _hasPromptedAutoCheckIn = true;
-      _autoCheckInTimer?.cancel();
-      bool cancelled = false;
+      _cancelPendingAutoTimer();
+      _autoCancelled = false;
       final completer = Completer<void>();
+      _autoPromptCompleter = completer;
 
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: const Text('📍 Auto Mode: Checking you in within geofence…'),
         duration: const Duration(seconds: 5),
         behavior: SnackBarBehavior.floating,
         action: SnackBarAction(
           label: 'CANCEL',
-          onPressed: () {
-            cancelled = true;
-            _autoCheckInTimer?.cancel();
-            if (!completer.isCompleted) completer.complete();
-          },
+          onPressed: _cancelPendingAutoTimer,
         ),
       ));
 
       _autoCheckInTimer = Timer(const Duration(seconds: 5), () async {
-        if (!cancelled && mounted && !_isCheckedIn && !_hasCheckedOutToday) {
+        if (!_autoCancelled &&
+            !_isLoading &&
+            mounted &&
+            !_isCheckedIn &&
+            !_hasCheckedOutToday) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
           await _performAutoCheckIn(pos);
         }
         if (!completer.isCompleted) completer.complete();
+        if (identical(_autoPromptCompleter, completer)) {
+          _autoPromptCompleter = null;
+        }
       });
 
       await completer.future;
@@ -372,6 +394,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   }
 
   Future<void> _performAutoCheckIn(Position pos) async {
+    if (_isLoading || _isCheckedIn || _hasCheckedOutToday || !mounted) return;
+    setState(() => _isLoading = true);
     try {
       final res = await ApiService().post(AppConstants.checkIn, data: {
         'latitude': pos.latitude.toString(),
@@ -396,6 +420,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _showSnack('Auto check-in skipped: $msg', AppColors.warning);
       }
       await _loadTodayStatus();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -426,9 +452,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       }
 
       _hasPromptedAutoCheckOut = true;
-      _autoCheckInTimer?.cancel();
-      bool cancelled = false;
+      _cancelPendingAutoTimer();
+      _autoCancelled = false;
       final completer = Completer<void>();
+      _autoPromptCompleter = completer;
 
       final end = _parseTimeOfDay(_shiftCheckOutTime);
       int previewOt = 0;
@@ -443,27 +470,25 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           ? 'Auto Mode: Checking you out (+${previewOt}m Overtime)…'
           : 'Auto Mode: Shift ended — checking you out within geofence…';
 
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(toastText),
         duration: const Duration(seconds: 5),
         behavior: SnackBarBehavior.floating,
         action: SnackBarAction(
           label: 'CANCEL',
-          onPressed: () {
-            cancelled = true;
-            _autoCheckInTimer?.cancel();
-            if (!completer.isCompleted) completer.complete();
-          },
+          onPressed: _cancelPendingAutoTimer,
         ),
       ));
 
       _autoCheckInTimer = Timer(const Duration(seconds: 5), () async {
-        if (!cancelled && mounted && _isCheckedIn) {
+        if (!_autoCancelled && !_isLoading && mounted && _isCheckedIn) {
           ScaffoldMessenger.of(context).hideCurrentSnackBar();
           await _performAutoCheckOut(pos);
         }
         if (!completer.isCompleted) completer.complete();
+        if (identical(_autoPromptCompleter, completer)) {
+          _autoPromptCompleter = null;
+        }
       });
 
       await completer.future;
@@ -473,6 +498,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   }
 
   Future<void> _performAutoCheckOut(Position pos) async {
+    if (_isLoading || !_isCheckedIn || !mounted) return;
+    setState(() => _isLoading = true);
     try {
       final res = await ApiService().post(AppConstants.checkOut, data: {
         'latitude': pos.latitude.toString(),
@@ -507,6 +534,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _showSnack('Auto check-out skipped: $msg', AppColors.warning);
       }
       await _loadTodayStatus();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -2210,6 +2239,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   }
 
   Future<void> _checkIn() async {
+    // Cancel any running auto-attendance countdown before manual Check-In
+    _cancelPendingAutoTimer();
+
     // Guard: prevent double-tap or re-entry while a request is in flight
     if (_isLoading || _isCheckedIn) {
       if (_isCheckedIn) {
@@ -2324,6 +2356,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   }
 
   Future<void> _checkOut() async {
+    _cancelPendingAutoTimer();
+    if (_isLoading || !_isCheckedIn) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(

@@ -1,5 +1,5 @@
 from datetime import timedelta
-from django.db import models
+from django.db import models, transaction
 from nepali_datetime import datetime
 from nepali_datetime_field.models import NepaliDateField
 from math import radians, sin, cos, sqrt, atan2
@@ -114,6 +114,15 @@ class Attendance(SoftDeleteModel):
     check_out_lng = models.CharField(max_length=255, null=True, blank=True)
     check_out_photo = models.ImageField(upload_to='attendance/', null=True, blank=True)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'employee', 'date'],
+                condition=models.Q(is_deleted=False),
+                name='unique_active_attendance_per_employee_day',
+            ),
+        ]
+
     def __str__(self):
         return f"Attendance on {self.date} for {self.employee}"
 
@@ -220,55 +229,63 @@ class Attendance(SoftDeleteModel):
         now_dt = now_np or datetime.now()
         today = now_dt.date()
 
-        # Get or create today's attendance record for the employee
-        attendance, created = Attendance.objects.get_or_create(
-            organization=organization,
-            employee=employee,
-            date=today,
-            defaults={
-                'check_in_lat': lat,
-                'check_in_lng': lng,
-                'is_remote': not within_radius,
-                'check_in_photo': photo
-            }
-        )
+        with transaction.atomic():
+            # Serialize concurrent check-in/out requests for this employee across workers
+            Employee.objects.select_for_update().filter(pk=employee.pk).first()
 
-        # Update check-in location details if the attendance record already exists
-        if not created:
-            has_prior_sessions = attendance.check_ins_outs.filter(check_in__isnull=False).exists()
-            if not has_prior_sessions:
-                attendance.check_in_lat = lat
-                attendance.check_in_lng = lng
-                attendance.is_remote = not within_radius
+            attendance = (
+                Attendance.objects.select_for_update()
+                .filter(organization=organization, employee=employee, date=today)
+                .order_by('id')
+                .first()
+            )
+            if attendance is None:
+                attendance = Attendance.objects.create(
+                    organization=organization,
+                    employee=employee,
+                    date=today,
+                    check_in_lat=lat,
+                    check_in_lng=lng,
+                    is_remote=not within_radius,
+                    check_in_photo=photo,
+                )
             else:
-                # If any session today was on-site (within_radius=True), keep the day classified as on-site
-                if within_radius:
-                    attendance.is_remote = False
-            if photo:
-                attendance.check_in_photo = photo
-            attendance.save()
+                has_prior_sessions = attendance.check_ins_outs.filter(
+                    check_in__isnull=False
+                ).exists()
+                if not has_prior_sessions:
+                    attendance.check_in_lat = lat
+                    attendance.check_in_lng = lng
+                    attendance.is_remote = not within_radius
+                else:
+                    # If any session today was on-site (within_radius=True), keep the day classified as on-site
+                    if within_radius:
+                        attendance.is_remote = False
+                if photo:
+                    attendance.check_in_photo = photo
+                attendance.save()
 
-        # Ensure there are no open check-ins without a check-out
-        if attendance.check_ins_outs.filter(check_out__isnull=True).exists():
-            raise ValueError(
-                "You cannot check in again without checking out first."
+            # Ensure there are no open check-ins without a check-out
+            if attendance.check_ins_outs.filter(check_out__isnull=True).exists():
+                raise ValueError(
+                    "You cannot check in again without checking out first."
+                )
+
+            # Create a new check-in record
+            check_in_out = CheckInOut.objects.create(
+                attendance=attendance,
+                check_in=now_dt.time()
             )
 
-        # Create a new check-in record
-        check_in_out = CheckInOut.objects.create(
-            attendance=attendance,
-            check_in=now_dt.time()
-        )
-
         # Create and assign notifications
-        notification = Notification.objects.create(
+        Notification.objects.create(
             user=employee.user,
             title=f'{employee} checked in',
             message=f'{employee} checked in at {check_in_out.check_in}'
         )
 
         for user in admin_users:
-            notification = Notification.objects.create(
+            Notification.objects.create(
                 user=user,
                 title=f'{employee} checked in',
                 message=f"{employee} checked in at {check_in_out.check_in}",
@@ -299,38 +316,50 @@ class Attendance(SoftDeleteModel):
         now_dt = now_np or datetime.now()
         today = now_dt.date()
 
-        # Retrieve today's attendance for the employee
-        attendance = Attendance.objects.filter(
-            organization=employee.organization,
-            employee=employee,
-            date=today
-        ).first()
-        if not attendance:
-            raise ValueError("No attendance record found for today.")
+        with transaction.atomic():
+            # Serialize concurrent check-in/out requests for this employee across workers
+            Employee.objects.select_for_update().filter(pk=employee.pk).first()
 
-        # Update check-out location details (preserve check-in's is_remote classification
-        # unless it wasn't set on check-in)
-        attendance.check_out_lat = lat
-        attendance.check_out_lng = lng
-        if attendance.is_remote is None:
-            attendance.is_remote = not within_radius
-        if photo:
-            attendance.check_out_photo = photo
-        attendance.save()
+            # Retrieve today's attendance for the employee
+            attendance = (
+                Attendance.objects.select_for_update()
+                .filter(
+                    organization=employee.organization,
+                    employee=employee,
+                    date=today,
+                )
+                .order_by('id')
+                .first()
+            )
+            if not attendance:
+                raise ValueError("No attendance record found for today.")
 
-        # Find the open check-in record
-        check_in_out = attendance.check_ins_outs.filter(
-            check_out__isnull=True).first()
-        if not check_in_out:
-            raise ValueError("You must check in before checking out.")
+            # Update check-out location details (preserve check-in's is_remote classification
+            # unless it wasn't set on check-in)
+            attendance.check_out_lat = lat
+            attendance.check_out_lng = lng
+            if attendance.is_remote is None:
+                attendance.is_remote = not within_radius
+            if photo:
+                attendance.check_out_photo = photo
+            attendance.save()
 
-        # Record the actual check-out time
-        current_time = now_dt.time()
-        check_in_out.check_out = current_time
-        check_in_out.save()
+            # Find the open check-in record
+            check_in_out = (
+                attendance.check_ins_outs.filter(check_out__isnull=True)
+                .order_by('id')
+                .first()
+            )
+            if not check_in_out:
+                raise ValueError("You must check in before checking out.")
+
+            # Record the actual check-out time
+            current_time = now_dt.time()
+            check_in_out.check_out = current_time
+            check_in_out.save()
 
         # Create and assign notifications
-        notification = Notification.objects.create(
+        Notification.objects.create(
             user=employee.user,
             title=f'{employee} checked out',
             message=f'{employee} checked out at {check_in_out.check_out}',
@@ -338,7 +367,7 @@ class Attendance(SoftDeleteModel):
         )
 
         for user in admin_users:
-            notification = Notification.objects.create(
+            Notification.objects.create(
                 user=user,
                 title=f'{employee} checked out',
                 message=f'{employee} checked out at {check_in_out.check_out}',
