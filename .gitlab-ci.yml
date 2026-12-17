@@ -35,7 +35,7 @@ test:backend:
     # Only apps with real tests; stray scripts at the backend root fail at import.
     - ../.venv/bin/python manage.py test --noinput
         attendance authentication authorization feedback
-        leave_management organization performance salary_management
+        leave_management noticeboard organization performance salary_management
 
 deploy:production:
   stage: deploy

@@ -1,17 +1,26 @@
 import time
 import nepali_datetime
 from rest_framework import generics, status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
 from .serializers import NoticeSerializer, CompanyPolicySerializer, PolicyApprovalSerializer
+from leave_management.api.views import _is_leave_admin, resolve_org
 from noticeboard.models import Notice, CompanyPolicy, PolicyApproval
 
 
 
+class NoticePermission(BasePermission):
+    """Everyone reads; admins, HR and staff write (the client's `canManage`)."""
+    message = 'Only admins can manage notices.'
+
+    def has_permission(self, request, view):
+        return request.method in SAFE_METHODS or _is_leave_admin(request.user)
+
+
 class NoticeboardListView(generics.ListCreateAPIView):
     serializer_class = NoticeSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, NoticePermission]
 
     def _get_employee(self):
         try:
@@ -77,7 +86,7 @@ class NoticeboardListView(generics.ListCreateAPIView):
 
 class NoticeDetailView(generics.RetrieveUpdateDestroyAPIView):
     serializer_class = NoticeSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, NoticePermission]
 
     def get_queryset(self):
         from django.db.models import Q
@@ -100,14 +109,11 @@ class CompanyPolicyListCreateView(generics.ListCreateAPIView):
     """GET: all active policies for the org. POST: admin only."""
     serializer_class = CompanyPolicySerializer
     permission_classes = [IsAuthenticated]
+    # Policies are standing documents, not records of one fiscal month.
+    nepali_date_filter_field = False
 
     def _get_org(self):
-        user = self.request.user
-        try:
-            return user.employee.organization
-        except Exception:
-            orgs = user.organization.all()
-            return orgs.first() if orgs.exists() else None
+        return resolve_org(self.request.user)
 
     def get_queryset(self):
         org = self._get_org()
@@ -120,12 +126,14 @@ class CompanyPolicyListCreateView(generics.ListCreateAPIView):
         return qs
 
     def perform_create(self, serializer):
-        from rest_framework.exceptions import PermissionDenied
+        from rest_framework.exceptions import PermissionDenied, ValidationError
         user = self.request.user
         is_admin = user.organization.exists() or user.is_superuser
         if not is_admin:
             raise PermissionDenied('Only admins can create policies.')
         org = self._get_org()
+        if org is None:
+            raise ValidationError({'organization': 'Create an organization before adding policies.'})
         serializer.save(organization=org, created_by=user)
 
 
@@ -133,8 +141,14 @@ class CompanyPolicyDetailView(generics.RetrieveUpdateDestroyAPIView):
     """Admin: full CRUD. Employee: read-only GET."""
     serializer_class = CompanyPolicySerializer
     permission_classes = [IsAuthenticated]
-    queryset = CompanyPolicy.objects.all()
+    nepali_date_filter_field = False
     http_method_names = ['get', 'patch', 'delete']
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.is_superuser:
+            return CompanyPolicy.objects.all()
+        return CompanyPolicy.objects.filter(organization=resolve_org(user))
 
     def update(self, request, *args, **kwargs):
         if not (request.user.organization.exists() or request.user.is_superuser):
