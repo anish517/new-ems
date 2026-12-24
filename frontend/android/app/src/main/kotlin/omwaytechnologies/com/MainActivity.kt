@@ -1,4 +1,4 @@
-package com.ems.ems_app
+package omwaytechnologies.com
 
 import io.flutter.embedding.android.FlutterFragmentActivity
 
