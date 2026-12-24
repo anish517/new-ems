@@ -54,11 +54,12 @@ class DefaultFirebaseOptions {
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyCnNfkFboSG9gQhaLk-i5nqaMhHgsHLX9o',
-    appId: '1:890275161522:android:1050c1a7797e771862b0ab',
-    messagingSenderId: '890275161522',
-    projectId: 'fir-c8bc9',
-    storageBucket: 'fir-c8bc9.firebasestorage.app',
+    apiKey: 'AIzaSyB1aUZR4Roj1OCb7BBYLATQ7oXkNiI7UNY',
+    appId: '1:649812826289:android:14d80344762eb41b65aa90',
+    messagingSenderId: '649812826289',
+    projectId: 'omway-8b9af',
+    databaseURL: 'https://omway-8b9af-default-rtdb.asia-southeast1.firebasedatabase.app',
+    storageBucket: 'omway-8b9af.firebasestorage.app',
   );
 
   static const FirebaseOptions ios = FirebaseOptions(

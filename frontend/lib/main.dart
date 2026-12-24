@@ -11,13 +11,21 @@ import 'shared/widgets/session_inactivity_listener.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+  } catch (e) {
+    debugPrint('Firebase initialization failed: $e');
+  }
 
   // Initialize FCM Notification service
-  final notificationService = FirebaseNotificationService();
-  await notificationService.init();
+  try {
+    final notificationService = FirebaseNotificationService();
+    await notificationService.init();
+  } catch (e) {
+    debugPrint('Notification service initialization failed: $e');
+  }
 
   runApp(const ProviderScope(child: EmsApp()));
 }
