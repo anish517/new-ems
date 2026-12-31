@@ -249,7 +249,10 @@ class ApiService {
           }
         } else if (e.response!.data is String) {
           final str = e.response!.data.toString();
-          if (str.isNotEmpty && !str.startsWith('<!DOCTYPE')) {
+          final lower = str.trimLeft().toLowerCase();
+          if (lower.isNotEmpty &&
+              !lower.startsWith('<!doctype') &&
+              !lower.startsWith('<html')) {
             return str;
           }
         }
