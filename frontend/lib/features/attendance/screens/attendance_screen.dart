@@ -2643,6 +2643,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   @override
   Widget build(BuildContext context) {
     ref.listen(nepaliDateProvider, (_, __) => _loadAll());
+    ref.listen(currentUserProvider, (prev, next) {
+      if (next != null &&
+          (prev == null ||
+              prev.employeeId != next.employeeId ||
+              prev.canManage != next.canManage)) {
+        _loadAll();
+      }
+    });
     final isAdmin = ref.watch(currentUserProvider)?.canManage ?? false;
     final isDark = context.isDark;
     final isMobile = MediaQuery.of(context).size.width < 768;

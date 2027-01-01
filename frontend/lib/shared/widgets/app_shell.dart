@@ -38,14 +38,23 @@ class AppShell extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(currentUserProvider);
+    final authState = ref.watch(authProvider);
+    final user = authState.user;
+    if (user == null) {
+      return Scaffold(
+        backgroundColor: context.bg,
+        body: const Center(
+          child: CircularProgressIndicator(color: AppColors.primary),
+        ),
+      );
+    }
     ref.watch(notificationsProvider);
     final unreadCount = ref.watch(unreadCountProvider);
     final location = GoRouterState.of(context).matchedLocation;
-    final isAdmin = user?.canManage ?? false;
-    final isFinance = (user?.isFinanceRole ?? false) && !isAdmin;
+    final isAdmin = user.canManage;
+    final isFinance = user.isFinanceRole && !isAdmin;
     final isReviewer =
-        (user?.isPerformanceReviewerRole ?? false) && !isAdmin && !isFinance;
+        user.isPerformanceReviewerRole && !isAdmin && !isFinance;
     final orgSettings = ref.watch(orgSettingsProvider);
 
     final notifItem = _NavItem(
@@ -243,13 +252,13 @@ class AppShell extends ConsumerWidget {
                     CircleAvatar(
                       radius: 17,
                       backgroundColor: AppColors.primary,
-                      backgroundImage: user?.profilePicture != null
-                          ? NetworkImage(user!.profilePicture!)
+                      backgroundImage: user.profilePicture != null
+                          ? NetworkImage(user.profilePicture!)
                           : null,
-                      child: user?.profilePicture == null
+                      child: user.profilePicture == null
                           ? Text(
-                              user?.firstName.isNotEmpty == true
-                                  ? user!.firstName[0].toUpperCase()
+                              user.firstName.isNotEmpty
+                                  ? user.firstName[0].toUpperCase()
                                   : 'U',
                               style: const TextStyle(
                                 color: Colors.white,
@@ -266,8 +275,8 @@ class AppShell extends ConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            user?.fullName.isNotEmpty == true
-                                ? user!.fullName
+                            user.fullName.isNotEmpty
+                                ? user.fullName
                                 : 'My Account',
                             style: TextStyle(
                               fontWeight: FontWeight.w800,
