@@ -465,6 +465,8 @@ class CheckOut(APIView):
             check_in.is_auto_checked_out = True
             updated_fields.append('is_auto_checked_out')
 
+        ot_mins = 0
+        has_active_ot_req = False
         if org_settings and org_settings.check_out_time:
             att = check_in.attendance
             day_checkins = list(att.check_ins_outs.all().order_by('id'))
@@ -493,11 +495,14 @@ class CheckOut(APIView):
                 approved_late_arrival_time=approved_late_time,
             )
             # Keep any existing pending/approved OvertimeRequest snapshot synced with actual clock OT
-            OvertimeRequest.objects.filter(
+            active_ot_qs = OvertimeRequest.objects.filter(
                 employee=request.user.employee,
                 requested_date=att.date,
                 status__in=['pending', 'approved'],
-            ).update(actual_eligible_minutes=ot_mins)
+            )
+            has_active_ot_req = active_ot_qs.exists()
+            if has_active_ot_req:
+                active_ot_qs.update(actual_eligible_minutes=ot_mins)
 
             credited_ot = _resolve_approved_overtime(
                 request.user.employee, att.date, ot_mins, org_settings
@@ -509,12 +514,25 @@ class CheckOut(APIView):
         if updated_fields:
             check_in.save(update_fields=updated_fields)
 
+        require_ot_approval = bool(getattr(org_settings, 'require_overtime_approval', True)) if org_settings else True
+        can_request_ot = bool(
+            ot_mins > 0
+            and check_in.overtime_minutes == 0
+            and not has_active_ot_req
+            and org_settings
+            and getattr(org_settings, 'overtime_enabled', True)
+            and require_ot_approval
+        )
+
         return Response({
             "check_out_time": check_in.check_out,
             "is_remote": check_in.attendance.is_remote,
             "overtime_minutes": check_in.overtime_minutes,
             "is_overtime": check_in.overtime_minutes > 0,
             "overtime_label": format_overtime_label(check_in.overtime_minutes),
+            "eligible_overtime_minutes": int(ot_mins),
+            "require_overtime_approval": require_ot_approval,
+            "can_request_overtime": can_request_ot,
             "is_auto_checked_out": check_in.is_auto_checked_out,
         })
 

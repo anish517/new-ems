@@ -2193,6 +2193,8 @@ class OvertimeApprovalRequestTests(TestCase):
             self.assertEqual(co.status_code, status.HTTP_200_OK)
             self.assertEqual(co.data['overtime_minutes'], 0)
             self.assertFalse(co.data['is_overtime'])
+            self.assertEqual(co.data['eligible_overtime_minutes'], 60)
+            self.assertTrue(co.data['can_request_overtime'])
 
             # today-status hides official OT (0m) but surfaces eligible_overtime_minutes_today=60 for request modal
             st = self.client.get('/api/attendance/today-status/')

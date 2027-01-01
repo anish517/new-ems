@@ -574,6 +574,55 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     }
   }
 
+  void _showCheckOutResultSnack({
+    required bool isAuto,
+    required int otMins,
+    required String otLabel,
+    required int eligibleOtMins,
+    required bool canRequestOt,
+  }) {
+    if (!mounted) return;
+    if (otMins > 0) {
+      final label = otLabel.isNotEmpty ? otLabel : '+${otMins}m OT';
+      _showSnack(
+        isAuto
+            ? 'Auto checked out! Overtime recorded ($label)'
+            : 'Checked out successfully! Overtime recorded ($label)',
+        isAuto ? AppColors.success : const Color(0xFFD97706),
+      );
+      return;
+    }
+    if (canRequestOt && eligibleOtMins > 0) {
+      setState(() => _eligibleOvertimeMinutesToday = eligibleOtMins);
+      final dur = _formatDurationMins(eligibleOtMins);
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${isAuto ? 'Auto checked out' : 'Checked out'}! $dur extra time detected — tap REQUEST OT for admin approval.',
+          ),
+          backgroundColor: const Color(0xFFD97706),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+            label: 'REQUEST OT',
+            textColor: Colors.white,
+            onPressed: () {
+              if (mounted) _showOvertimeRequestSheet();
+            },
+          ),
+        ),
+      );
+      return;
+    }
+    _showSnack(
+      isAuto
+          ? 'Auto checked out — see you tomorrow!'
+          : 'Checked out successfully!',
+      AppColors.success,
+    );
+  }
+
   Future<void> _performAutoCheckOut(Position pos) async {
     if (_isLoading || !_isCheckedIn || !mounted) return;
     setState(() => _isLoading = true);
@@ -586,6 +635,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       if (!mounted) return;
       final otMins = ((res.data['overtime_minutes'] ?? 0) as num).toInt();
       final otLabel = (res.data['overtime_label'] ?? '').toString();
+      final eligibleOtMins =
+          ((res.data['eligible_overtime_minutes'] ?? 0) as num).toInt();
+      final canRequestOt = res.data['can_request_overtime'] == true;
       final outTime = res.data['check_out_time']?.toString().split('.').first;
       setState(() {
         _isCheckedIn = false;
@@ -593,13 +645,17 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _isAutoCheckedOutToday = res.data['is_auto_checked_out'] == true;
         _overtimeMinutesToday = otMins;
         _overtimeLabelToday = otLabel;
+        if (eligibleOtMins > 0) {
+          _eligibleOvertimeMinutesToday = eligibleOtMins;
+        }
         _lastAction = 'Auto checked out at ${outTime ?? '--:--'}';
       });
-      _showSnack(
-        otMins > 0
-            ? 'Auto checked out! Overtime recorded (${otLabel.isNotEmpty ? otLabel : '+${otMins}m OT'})'
-            : 'Auto checked out — see you tomorrow!',
-        AppColors.success,
+      _showCheckOutResultSnack(
+        isAuto: true,
+        otMins: otMins,
+        otLabel: otLabel,
+        eligibleOtMins: eligibleOtMins,
+        canRequestOt: canRequestOt,
       );
       await _loadTodayStatus();
       await _loadStats();
@@ -3179,19 +3235,27 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       if (!mounted) return;
       final isOt = res.data['is_overtime'] == true;
       final otLabel = (res.data['overtime_label'] ?? '').toString();
+      final otMins = ((res.data['overtime_minutes'] ?? 0) as num).toInt();
+      final eligibleOtMins =
+          ((res.data['eligible_overtime_minutes'] ?? 0) as num).toInt();
+      final canRequestOt = res.data['can_request_overtime'] == true;
       setState(() {
         _isCheckedIn = false;
         _hasCheckedOutToday = true;
         _checkInTime = null;
+        if (eligibleOtMins > 0) {
+          _eligibleOvertimeMinutesToday = eligibleOtMins;
+        }
         _lastAction = isOt && otLabel.isNotEmpty
             ? 'Checked out at ${res.data['check_out_time']} (Overtime: $otLabel)'
             : 'Checked out at ${res.data['check_out_time']}';
       });
-      _showSnack(
-        isOt && otLabel.isNotEmpty
-            ? 'Checked out successfully! Overtime recorded ($otLabel)'
-            : 'Checked out successfully!',
-        isOt ? const Color(0xFFD97706) : AppColors.success,
+      _showCheckOutResultSnack(
+        isAuto: false,
+        otMins: otMins,
+        otLabel: otLabel,
+        eligibleOtMins: eligibleOtMins,
+        canRequestOt: canRequestOt,
       );
       await _loadTodayStatus();
       await _loadStats();
