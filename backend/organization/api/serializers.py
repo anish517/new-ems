@@ -260,7 +260,11 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "enforce_check_in_window",
             "check_in_time",
             "check_out_time",
+            "overtime_enabled",
+            "overtime_policy_mode",
+            "overtime_checkin_grace_minutes",
             "overtime_grace_minutes",
+            "deduct_breaks_from_overtime",
             "max_daily_break_minutes",
             "enable_daily_performance",
             "max_free_corrections_per_month",
@@ -281,6 +285,11 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
     def validate_overtime_grace_minutes(self, value):
         if value is not None and value < 0:
             raise serializers.ValidationError("Overtime grace minutes cannot be negative.")
+        return value
+
+    def validate_overtime_checkin_grace_minutes(self, value):
+        if value is not None and (value < 0 or value > 180):
+            raise serializers.ValidationError("Overtime check-in grace minutes must be between 0 and 180.")
         return value
 
     def validate_max_daily_break_minutes(self, value):

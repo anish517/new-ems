@@ -128,13 +128,16 @@ class Attendance(SoftDeleteModel):
 
     @property
     def total_working_hours(self):
+        import datetime as _py_dt
+
+        base_day = _py_dt.date(2000, 1, 1)
         total_seconds = 0
         for check_in_out in self.check_ins_outs.all():
             if check_in_out.check_in and check_in_out.check_out:
-                cin = datetime.combine(self.date, check_in_out.check_in)
-                cout = datetime.combine(self.date, check_in_out.check_out)
+                cin = _py_dt.datetime.combine(base_day, check_in_out.check_in)
+                cout = _py_dt.datetime.combine(base_day, check_in_out.check_out)
                 if cout < cin:
-                    cout += timedelta(days=1)
+                    cout += _py_dt.timedelta(days=1)
                 total_seconds += (cout - cin).total_seconds()
         return (format_timedelta(timedelta(seconds=total_seconds)), total_seconds)
 

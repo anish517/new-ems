@@ -141,12 +141,21 @@ class RetrieveTotalWorkingHourAPIView(APIView):
             _, total_working_seconds = attendance.total_working_hours
             current_month_total_working_hour += total_working_seconds / 3600
             
-        # Calculate expected monthly working hours dynamically from org shift
+        # Calculate expected monthly working hours dynamically from OrganizationSettings shift first
         try:
             import datetime as _dt
-            import nepali_datetime as _ndt
             org = employee.organization
-            if org.opening_time and org.closing_time:
+            org_settings = OrganizationSettings.objects.filter(organization=org).first() if org else None
+            if (
+                org_settings
+                and org_settings.check_in_time
+                and org_settings.check_out_time
+                and org_settings.check_out_time > org_settings.check_in_time
+            ):
+                open_dt = _dt.datetime.combine(_dt.date.today(), org_settings.check_in_time)
+                close_dt = _dt.datetime.combine(_dt.date.today(), org_settings.check_out_time)
+                shift_hours = (close_dt - open_dt).total_seconds() / 3600
+            elif org and org.opening_time and org.closing_time:
                 open_dt = _dt.datetime.combine(_dt.date.today(), org.opening_time)
                 close_dt = _dt.datetime.combine(_dt.date.today(), org.closing_time)
                 shift_hours = (close_dt - open_dt).total_seconds() / 3600
@@ -451,10 +460,27 @@ class CheckOut(APIView):
             updated_fields.append('is_auto_checked_out')
 
         if org_settings and org_settings.check_out_time:
+            att = check_in.attendance
+            day_checkins = list(att.check_ins_outs.all().order_by('id'))
+            first_ci = next((c.check_in for c in day_checkins if c.check_in), check_in.check_in)
+            day_worked_secs = att.total_working_hours[1]
+            day_break_mins = sum(
+                int(act.duration_minutes or 0)
+                for act in WorkActivityLog.objects.filter(
+                    employee=request.user.employee,
+                    date=att.date,
+                    is_break=True,
+                )
+            )
             ot_mins = compute_overtime_minutes(
                 check_in.check_out,
                 org_settings.check_out_time,
                 org_settings.overtime_grace_minutes,
+                first_check_in=first_ci,
+                scheduled_check_in=org_settings.check_in_time,
+                total_worked_seconds=day_worked_secs,
+                break_minutes=day_break_mins,
+                org_settings=org_settings,
             )
             if ot_mins > 0:
                 check_in.overtime_minutes = ot_mins
@@ -526,7 +552,11 @@ class TodayAttendanceStatusAPIView(APIView):
             'enforce_check_in_window': False,
             'check_in_time_window': None,
             'check_out_time_window': None,
+            'overtime_enabled': True,
+            'overtime_policy_mode': 'strict_checkin_and_shift',
+            'overtime_checkin_grace_minutes': 15,
             'overtime_grace_minutes': 10,
+            'deduct_breaks_from_overtime': False,
             'is_within_check_in_window': True,
             'check_in_window_message': None,
             'is_auto_checked_out_today': False,
@@ -572,7 +602,11 @@ class TodayAttendanceStatusAPIView(APIView):
                 'enforce_check_in_window': bool(org_settings.enforce_check_in_window),
                 'check_in_time_window': str(org_settings.check_in_time) if org_settings.check_in_time else None,
                 'check_out_time_window': str(org_settings.check_out_time) if org_settings.check_out_time else None,
+                'overtime_enabled': bool(getattr(org_settings, 'overtime_enabled', True)),
+                'overtime_policy_mode': getattr(org_settings, 'overtime_policy_mode', 'strict_checkin_and_shift') or 'strict_checkin_and_shift',
+                'overtime_checkin_grace_minutes': int(org_settings.overtime_checkin_grace_minutes if getattr(org_settings, 'overtime_checkin_grace_minutes', None) is not None else 15),
                 'overtime_grace_minutes': int(org_settings.overtime_grace_minutes if org_settings.overtime_grace_minutes is not None else 10),
+                'deduct_breaks_from_overtime': bool(getattr(org_settings, 'deduct_breaks_from_overtime', False)),
                 'max_daily_break_minutes': max_daily_break,
                 'is_within_check_in_window': within_window,
                 'check_in_window_message': window_err,
@@ -609,7 +643,11 @@ class TodayAttendanceStatusAPIView(APIView):
         has_checked_out_today = any(c.check_out is not None for c in checkins_sorted)
         is_auto_checked_out_today = any(bool(c.is_auto_checked_out) for c in checkins_sorted)
 
-        overtime_today = max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
+        overtime_today = (
+            max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
+            if (not org_settings or getattr(org_settings, 'overtime_enabled', True))
+            else 0
+        )
         if (
             open_checkin is not None
             and org_settings
@@ -619,6 +657,11 @@ class TodayAttendanceStatusAPIView(APIView):
                 now_np.time(),
                 org_settings.check_out_time,
                 org_settings.overtime_grace_minutes,
+                first_check_in=first_checkin.check_in if first_checkin else None,
+                scheduled_check_in=org_settings.check_in_time,
+                total_worked_seconds=timing['live_elapsed_seconds'],
+                break_minutes=act_summary['break_minutes'],
+                org_settings=org_settings,
             )
             overtime_today = max(overtime_today, live_ot)
 
@@ -750,6 +793,16 @@ class AttendanceListAPIView(APIView):
             
             timing = _compute_session_seconds(checkins_sorted, att.date, today_bs, now_time)
             total_secs = timing['completed_seconds']
+
+            # Read-only independent break/activity breakdown (never alters total_hours)
+            day_acts = activities_by_key.get((att.employee_id, str(att.date)), [])
+            act_summary = summarize_activities_for_day(
+                day_acts,
+                is_today=(att.date == today_bs),
+                now_time=now_time,
+                max_daily_break_minutes=max_daily_break,
+            )
+
             day_overtime_minutes = max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
             if (
                 timing['is_active_today']
@@ -760,18 +813,15 @@ class AttendanceListAPIView(APIView):
                     now_time,
                     org_settings.check_out_time,
                     org_settings.overtime_grace_minutes,
+                    first_check_in=first_ci.check_in if first_ci else None,
+                    scheduled_check_in=org_settings.check_in_time,
+                    total_worked_seconds=timing['live_elapsed_seconds'],
+                    break_minutes=act_summary['break_minutes'],
+                    org_settings=org_settings,
                 )
                 day_overtime_minutes = max(day_overtime_minutes, live_ot)
             is_auto_checked_out = bool(last_co and last_co.is_auto_checked_out)
 
-            # Read-only independent break/activity breakdown (never alters total_hours)
-            day_acts = activities_by_key.get((att.employee_id, str(att.date)), [])
-            act_summary = summarize_activities_for_day(
-                day_acts,
-                is_today=(att.date == today_bs),
-                now_time=now_time,
-                max_daily_break_minutes=max_daily_break,
-            )
             total_hours = round(total_secs / 3600, 2)
             net_hours = round(max(0.0, total_hours - (act_summary['break_minutes'] / 60.0)), 2)
 
@@ -1305,6 +1355,7 @@ class GenerateAttendanceReportAPIView(APIView):
             'Unpaid Leaves (Month)',
             'Half Leaves (Month)',
             'Total Working Hours (Month)',
+            'Total Work Activity (Month)',
             'Total Break Time (Month)',
             'Net Active Hours (Month)',
             'Total Overtime (Month)',
@@ -1317,24 +1368,45 @@ class GenerateAttendanceReportAPIView(APIView):
             paid_leaves = LeaveRequest.get_total_paid_leaves(employee, year, month)
             unpaid_leaves = LeaveRequest.get_total_unpaid_leaves(employee, year, month)
             half_leaves = LeaveRequest.get_total_half_leaves(employee, year, month)
-            
-            # Calculate total working hours, independent break time & overtime in the month
+
+            # Calculate total working hours, independent work activity, break time & overtime in the month
             all_attendances = Attendance.objects.filter(employee=employee).prefetch_related('check_ins_outs')
             monthly_attendances = [a for a in all_attendances if getattr(a.date, 'year', None) == year and getattr(a.date, 'month', None) == month]
-            
-            total_sec = sum(a.total_working_hours[1] for a in monthly_attendances)
+
+            monthly_acts = [
+                act for act in WorkActivityLog.objects.filter(employee=employee)
+                if getattr(act.date, 'year', None) == year and getattr(act.date, 'month', None) == month
+            ]
+            breaks_by_date = {}
+            total_work_act_mins = 0
+            total_break_mins = 0
+            for act in monthly_acts:
+                mins = int(act.duration_minutes or 0)
+                if act.is_break:
+                    dkey = str(act.date)
+                    breaks_by_date[dkey] = breaks_by_date.get(dkey, 0) + mins
+                    total_break_mins += mins
+                else:
+                    total_work_act_mins += mins
+
+            # Sum clamped daily net seconds so breaks on missed-checkout (0h) days never reduce other days' net hours
+            total_sec = 0
+            net_sec = 0
+            for att in monthly_attendances:
+                day_gross_sec = int(att.total_working_hours[1] or 0)
+                day_brk_mins = breaks_by_date.get(str(att.date), 0)
+                total_sec += day_gross_sec
+                net_sec += max(0, day_gross_sec - (day_brk_mins * 60))
+
             h = int(total_sec // 3600)
             m = int((total_sec % 3600) // 60)
 
-            monthly_breaks = [
-                act for act in WorkActivityLog.objects.filter(employee=employee, is_break=True)
-                if getattr(act.date, 'year', None) == year and getattr(act.date, 'month', None) == month
-            ]
-            total_break_mins = sum(int(act.duration_minutes or 0) for act in monthly_breaks)
+            wa_h, wa_m = divmod(total_work_act_mins, 60)
+            wa_str = f'{wa_h}h {wa_m}m' if wa_h > 0 else f'{wa_m}m'
+
             brk_h, brk_m = divmod(total_break_mins, 60)
             brk_str = f'{brk_h}h {brk_m}m' if brk_h > 0 else f'{brk_m}m'
 
-            net_sec = max(0, int(total_sec) - (total_break_mins * 60))
             net_h = int(net_sec // 3600)
             net_m = int((net_sec % 3600) // 60)
 
@@ -1344,7 +1416,7 @@ class GenerateAttendanceReportAPIView(APIView):
             )
             ot_h, ot_m = divmod(total_ot_mins, 60)
             ot_str = f'{ot_h}h {ot_m}m' if ot_h > 0 else f'{ot_m}m'
-            
+
             writer.writerow([
                 str(employee),
                 employee.user.email,
@@ -1353,6 +1425,7 @@ class GenerateAttendanceReportAPIView(APIView):
                 unpaid_leaves,
                 half_leaves,
                 f'{h}h {m}m',
+                wa_str,
                 brk_str,
                 f'{net_h}h {net_m}m',
                 ot_str,
@@ -1423,15 +1496,20 @@ class MyMonthlyAttendanceReportAPIView(APIView):
             if getattr(a.date, 'year', None) == year and getattr(a.date, 'month', None) == month
         ]
 
-        # Group break minutes by B.S. date string
-        monthly_breaks = [
-            act for act in WorkActivityLog.objects.filter(employee=employee, is_break=True)
+        # Group break and work activity minutes by B.S. date string
+        monthly_acts = [
+            act for act in WorkActivityLog.objects.filter(employee=employee)
             if getattr(act.date, 'year', None) == year and getattr(act.date, 'month', None) == month
         ]
         breaks_by_date = {}
-        for act in monthly_breaks:
+        work_act_by_date = {}
+        for act in monthly_acts:
             dkey = str(act.date)
-            breaks_by_date[dkey] = breaks_by_date.get(dkey, 0) + int(act.duration_minutes or 0)
+            mins = int(act.duration_minutes or 0)
+            if act.is_break:
+                breaks_by_date[dkey] = breaks_by_date.get(dkey, 0) + mins
+            else:
+                work_act_by_date[dkey] = work_act_by_date.get(dkey, 0) + mins
 
         def _fmt_hm(total_minutes):
             h_val, m_val = divmod(max(0, int(total_minutes)), 60)
@@ -1457,6 +1535,7 @@ class MyMonthlyAttendanceReportAPIView(APIView):
             'Check-Out Time',
             'Work Mode',
             'Gross Hours',
+            'Work Activity',
             'Break Time',
             'Net Active Hours',
             'Overtime',
@@ -1465,6 +1544,8 @@ class MyMonthlyAttendanceReportAPIView(APIView):
 
         today_bs = now_np.date()
         total_gross_sec = 0
+        total_net_sec = 0
+        total_work_act_mins = 0
         total_break_mins = 0
         total_ot_mins = 0
         present_days = 0
@@ -1481,9 +1562,12 @@ class MyMonthlyAttendanceReportAPIView(APIView):
 
             gross_sec = int(att.total_working_hours[1] or 0)
             total_gross_sec += gross_sec
+            day_work_act_mins = work_act_by_date.get(str(att.date), 0)
+            total_work_act_mins += day_work_act_mins
             day_break_mins = breaks_by_date.get(str(att.date), 0)
             total_break_mins += day_break_mins
             net_sec = max(0, gross_sec - (day_break_mins * 60))
+            total_net_sec += net_sec
 
             day_ot_mins = max((int(c.overtime_minutes or 0) for c in cios), default=0)
             total_ot_mins += day_ot_mins
@@ -1503,13 +1587,13 @@ class MyMonthlyAttendanceReportAPIView(APIView):
                 _fmt_time(last_closed.check_out if last_closed else None),
                 'Remote (WFH)' if att.is_remote else 'In-Office',
                 f'{gross_sec / 3600:.2f}h',
+                _fmt_hm(day_work_act_mins),
                 _fmt_hm(day_break_mins),
                 f'{net_sec / 3600:.2f}h',
                 f'+{_fmt_hm(day_ot_mins)}' if day_ot_mins > 0 else '0m',
                 day_status,
             ])
 
-        total_net_sec = max(0, total_gross_sec - (total_break_mins * 60))
         writer.writerow([])
         writer.writerow(['Monthly Summary'])
         writer.writerow(['Employee', str(employee)])
@@ -1517,6 +1601,7 @@ class MyMonthlyAttendanceReportAPIView(APIView):
         writer.writerow(['Period (B.S.)', f'{year}-{month:02d}'])
         writer.writerow(['Days Present', present_days])
         writer.writerow(['Total Gross Hours', _fmt_hm(total_gross_sec // 60)])
+        writer.writerow(['Total Work Activity', _fmt_hm(total_work_act_mins)])
         writer.writerow(['Total Break Time', _fmt_hm(total_break_mins)])
         writer.writerow(['Total Net Active Hours', _fmt_hm(total_net_sec // 60)])
         writer.writerow(['Total Overtime', f'+{_fmt_hm(total_ot_mins)}' if total_ot_mins > 0 else '0m'])
@@ -1746,7 +1831,7 @@ class AdminCorrectionRequestActionAPIView(APIView):
                     req_obj.requested_check_out = cout
                     req_obj.save(update_fields=['requested_check_out'])
 
-                # Compute overtime for approved correction whenever Check-Out Time is configured
+                # Compute overtime for approved correction using the Global Overtime Policy
                 corr_ot_mins = 0
                 org_settings = OrganizationSettings.objects.filter(organization=org).first()
                 if (
@@ -1754,10 +1839,38 @@ class AdminCorrectionRequestActionAPIView(APIView):
                     and org_settings
                     and org_settings.check_out_time
                 ):
+                    import datetime as _dt_corr
+                    existing_cios = list(attendance.check_ins_outs.all().order_by('id'))
+                    existing_secs = attendance.total_working_hours[1]
+                    new_secs = 0.0
+                    if cin and cout:
+                        base_d = _dt_corr.date(2000, 1, 1)
+                        d_in = _dt_corr.datetime.combine(base_d, cin)
+                        d_out = _dt_corr.datetime.combine(base_d, cout)
+                        if d_out < d_in:
+                            d_out += _dt_corr.timedelta(days=1)
+                        new_secs = (d_out - d_in).total_seconds()
+                    earliest_ci = min(
+                        [c.check_in for c in existing_cios if c.check_in] + ([cin] if cin else []),
+                        default=cin,
+                    )
+                    corr_break_mins = sum(
+                        int(act.duration_minutes or 0)
+                        for act in WorkActivityLog.objects.filter(
+                            employee=req_obj.employee,
+                            date=req_obj.requested_date,
+                            is_break=True,
+                        )
+                    )
                     corr_ot_mins = compute_overtime_minutes(
                         cout,
                         org_settings.check_out_time,
                         org_settings.overtime_grace_minutes,
+                        first_check_in=earliest_ci,
+                        scheduled_check_in=org_settings.check_in_time,
+                        total_worked_seconds=existing_secs + new_secs,
+                        break_minutes=corr_break_mins,
+                        org_settings=org_settings,
                     )
 
                 # Create CheckInOut entry

@@ -30,23 +30,104 @@ def format_overtime_label(minutes: int) -> str:
 def compute_overtime_minutes(
     actual_checkout: _py_dt.time | None,
     scheduled_checkout: _py_dt.time | None,
-    grace_minutes: int = 10,
+    grace_minutes: int | None = 10,
+    *,
+    first_check_in: _py_dt.time | None = None,
+    scheduled_check_in: _py_dt.time | None = None,
+    total_worked_seconds: float | None = None,
+    break_minutes: int = 0,
+    org_settings=None,
 ) -> int:
     """
-    Returns overtime minutes when actual_checkout strictly exceeds
-    scheduled_checkout + grace_minutes. Counts total extra time from
-    scheduled_checkout (e.g., 5:25 PM checkout with 5:00 PM shift end
-    and 10 min grace -> 25 minutes).
+    Computes overtime minutes according to the organization's Global Overtime Policy:
+      - overtime_enabled=False -> always 0.
+      - 'strict_checkin_and_shift' (default):
+          Requires first_check_in <= scheduled_check_in + overtime_checkin_grace_minutes,
+          actual worked time > scheduled_shift_duration + overtime_grace_minutes,
+          AND actual_checkout > scheduled_checkout + overtime_grace_minutes.
+          Early arrival before scheduled_check_in does NOT inflate OT.
+      - 'full_shift_duration':
+          Late arrival is allowed, but late minutes must be made up first:
+          min(worked - shift_duration, actual_checkout - scheduled_checkout) > overtime_grace_minutes.
+      - 'after_checkout_only' (legacy):
+          actual_checkout - scheduled_checkout > overtime_grace_minutes.
+    Once the overtime grace threshold is strictly exceeded, total eligible extra minutes
+    are counted from shift end (e.g. 5:10 PM with 10m grace -> 0m; 5:25 PM -> +25m OT).
     """
+    if org_settings is not None:
+        if not getattr(org_settings, "overtime_enabled", True):
+            return 0
+        mode = (
+            getattr(org_settings, "overtime_policy_mode", "strict_checkin_and_shift")
+            or "strict_checkin_and_shift"
+        )
+        checkin_grace_val = getattr(org_settings, "overtime_checkin_grace_minutes", 15)
+        checkin_grace = max(0, int(checkin_grace_val if checkin_grace_val is not None else 15))
+        deduct_breaks = bool(getattr(org_settings, "deduct_breaks_from_overtime", False))
+        if scheduled_check_in is None:
+            scheduled_check_in = getattr(org_settings, "check_in_time", None)
+        if scheduled_checkout is None:
+            scheduled_checkout = getattr(org_settings, "check_out_time", None)
+        if grace_minutes is None:
+            grace_minutes = getattr(org_settings, "overtime_grace_minutes", 10)
+    else:
+        mode = (
+            "after_checkout_only"
+            if (first_check_in is None and total_worked_seconds is None)
+            else "strict_checkin_and_shift"
+        )
+        checkin_grace = 15
+        deduct_breaks = False
+
     if actual_checkout is None or scheduled_checkout is None:
         return 0
+
     actual_dt = _py_dt.datetime.combine(_BASE_DAY, actual_checkout)
-    scheduled_dt = _py_dt.datetime.combine(_BASE_DAY, scheduled_checkout)
-    diff_seconds = (actual_dt - scheduled_dt).total_seconds()
-    grace_seconds = max(0, int(grace_minutes if grace_minutes is not None else 10)) * 60
-    if diff_seconds <= grace_seconds:
+    scheduled_out_dt = _py_dt.datetime.combine(_BASE_DAY, scheduled_checkout)
+
+    # Midnight-crossover safety: e.g. checked in 09:30 AM, checked out 00:15 AM next day
+    if first_check_in is not None and actual_checkout < first_check_in:
+        actual_dt += _py_dt.timedelta(days=1)
+
+    after_end_seconds = (actual_dt - scheduled_out_dt).total_seconds()
+    ot_grace_seconds = max(0, int(grace_minutes if grace_minutes is not None else 10)) * 60
+
+    # Only extra time worked AFTER scheduled Check-Out Time can count as Overtime
+    if after_end_seconds <= ot_grace_seconds:
         return 0
-    return max(1, int(diff_seconds // 60))
+
+    if mode == "after_checkout_only":
+        return max(1, int(after_end_seconds // 60))
+
+    # Strict Check-In + Full Shift or Full Shift Duration modes require check-in & shift start
+    if scheduled_check_in is None or first_check_in is None:
+        return 0
+
+    scheduled_in_dt = _py_dt.datetime.combine(_BASE_DAY, scheduled_check_in)
+    shift_seconds = (scheduled_out_dt - scheduled_in_dt).total_seconds()
+    if shift_seconds <= 0:
+        return 0
+
+    first_in_dt = _py_dt.datetime.combine(_BASE_DAY, first_check_in)
+    if mode == "strict_checkin_and_shift":
+        max_allowed_in_dt = scheduled_in_dt + _py_dt.timedelta(minutes=checkin_grace)
+        if first_in_dt > max_allowed_in_dt:
+            return 0
+
+    if total_worked_seconds is not None:
+        worked_seconds = max(0.0, float(total_worked_seconds))
+    else:
+        worked_seconds = max(0.0, (actual_dt - first_in_dt).total_seconds())
+
+    if deduct_breaks:
+        worked_seconds = max(0.0, worked_seconds - max(0, int(break_minutes or 0)) * 60)
+
+    over_shift_seconds = worked_seconds - shift_seconds
+    eligible_ot_seconds = min(over_shift_seconds, after_end_seconds)
+
+    if eligible_ot_seconds <= ot_grace_seconds:
+        return 0
+    return max(1, int(eligible_ot_seconds // 60))
 
 
 _AUTO_CHECKIN_EARLY_GRACE_MINUTES = 5

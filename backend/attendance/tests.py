@@ -1307,21 +1307,21 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
         self.client.force_authenticate(user=self.emp_user)
         real_ndt = nepali_datetime.datetime
 
-        # 1. Early manual checkout at 13:00 works cleanly
+        # 1. Early manual checkout on day 19 works cleanly without auto flag or OT
         with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
-            mock_dt.now.return_value = real_ndt(2083, 8, 20, 9, 10, 0)
+            mock_dt.now.return_value = real_ndt(2083, 8, 19, 9, 5, 0)
             self.assertEqual(
                 self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
                 status.HTTP_200_OK,
             )
-            mock_dt.now.return_value = real_ndt(2083, 8, 20, 13, 0, 0)
+            mock_dt.now.return_value = real_ndt(2083, 8, 19, 13, 0, 0)
             early_co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
             self.assertEqual(early_co.status_code, status.HTTP_200_OK)
             self.assertFalse(early_co.data['is_auto_checked_out'])
             self.assertEqual(early_co.data['overtime_minutes'], 0)
 
-            # Check back in at 14:00 and keep session open past 17:00
-            mock_dt.now.return_value = real_ndt(2083, 8, 20, 14, 0, 0)
+            # Day 20: On-time check-in at 09:00 and keep session open past 17:00
+            mock_dt.now.return_value = real_ndt(2083, 8, 20, 9, 0, 0)
             self.assertEqual(
                 self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
                 status.HTTP_200_OK,
@@ -1592,7 +1592,7 @@ class WorkActivityLogTests(TestCase):
         self.org_settings.save()
 
         with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
-            mock_dt.now.return_value = real_ndt(2083, 8, 23, 9, 30, 0)
+            mock_dt.now.return_value = real_ndt(2083, 8, 23, 9, 0, 0)
             self.assertEqual(
                 self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
                 status.HTTP_200_OK,
@@ -1782,6 +1782,338 @@ class MyMonthlyAttendanceReportTests(TestCase):
         self.client.force_authenticate(user=self.user_a)
         res = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=15')
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class GlobalOvertimePolicyAndCsvAuditTests(TestCase):
+    """
+    Comprehensive tests for Global Overtime Policy modes, check-in grace,
+    break deduction, midnight crossover, CSV cross-day Net Hours fix,
+    Work Activity CSV column, and Monthly Target shift alignment.
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(
+            name="OT Policy Org",
+            opening_time=time(9, 0),
+            closing_time=time(17, 0),
+        )
+        self.dept = Department.objects.create(organization=self.org, department_name="Engineering")
+        self.post = Post.objects.create(department=self.dept, title="Developer")
+
+        self.admin_user = Account.objects.create(
+            email="ot.admin@test.com", first_name="OT", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="ot.emp@test.com", first_name="OT", last_name="Staff"
+        )
+        self.emp = Employee.objects.create(
+            user=self.emp_user,
+            post=self.post,
+            phone_no="9800000201",
+            official_email="ot.emp@test.com",
+            personal_email="ot.emp.p@test.com",
+            father_name="Father OT",
+        )
+
+        self.office_lat, self.office_lng = 27.7042, 85.3067
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=self.office_lat,
+            office_longitude=self.office_lng,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+            checkout_mode='manual',
+            enforce_check_in_window=False,
+            check_in_time=time(9, 30),
+            check_out_time=time(17, 0),
+            overtime_enabled=True,
+            overtime_policy_mode='strict_checkin_and_shift',
+            overtime_checkin_grace_minutes=15,
+            overtime_grace_minutes=10,
+            deduct_breaks_from_overtime=False,
+        )
+
+    def test_strict_checkin_and_shift_unit_scenarios(self):
+        from attendance.schedule_utils import compute_overtime_minutes
+
+        # 1. On-time 09:30 -> 17:25 (7h 55m worked on 7h 30m shift) -> +25m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 25), time(17, 0), 10,
+                first_check_in=time(9, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 55 * 60,
+                org_settings=self.org_settings,
+            ),
+            25,
+        )
+        # 2. Late beyond 15m check-in grace (09:46 -> 18:30, 8h 44m worked) -> 0m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(18, 30), time(17, 0), 10,
+                first_check_in=time(9, 46),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=8 * 3600 + 44 * 60,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # 3. Within 15m check-in grace (09:40 -> 17:30, 7h 50m worked = +20m > 10m grace) -> +20m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 30), time(17, 0), 10,
+                first_check_in=time(9, 40),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 50 * 60,
+                org_settings=self.org_settings,
+            ),
+            20,
+        )
+        # 4. Within check-in grace (09:40 -> 17:20, 7h 40m worked = +10m <= 10m grace) -> 0m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 20), time(17, 0), 10,
+                first_check_in=time(9, 40),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 40 * 60,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # 5. Early check-in (08:30 -> 17:05): worked 8h 35m, but only 5m past 17:00 -> 0m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 5), time(17, 0), 10,
+                first_check_in=time(8, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=8 * 3600 + 35 * 60,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # 6. Early check-in (08:30 -> 17:20): capped at 20m past 17:00, NOT 80m
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 20), time(17, 0), 10,
+                first_check_in=time(8, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=8 * 3600 + 50 * 60,
+                org_settings=self.org_settings,
+            ),
+            20,
+        )
+        # 7. Split-session gap (09:30-13:00 + 14:00-17:30 = 7h 00m < 7h 30m shift) -> 0m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 30), time(17, 0), 10,
+                first_check_in=time(9, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # 8. Midnight crossover (09:30 -> 00:30 next day = 15h worked, 7h 30m past 17:00) -> 450m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(0, 30), time(17, 0), 10,
+                first_check_in=time(9, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=15 * 3600,
+                org_settings=self.org_settings,
+            ),
+            450,
+        )
+
+    def test_full_shift_duration_and_legacy_and_disabled_modes(self):
+        from attendance.schedule_utils import compute_overtime_minutes
+
+        # Mode B: full_shift_duration (late arrival allowed, must make up late time first)
+        self.org_settings.overtime_policy_mode = 'full_shift_duration'
+        self.org_settings.save()
+        # 10:30 -> 17:30 (7h 00m < 7h 30m) -> 0m
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 30), time(17, 0), 10,
+                first_check_in=time(10, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # 10:30 -> 18:20 (7h 50m = +20m over 7h 30m shift) -> +20m
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(18, 20), time(17, 0), 10,
+                first_check_in=time(10, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 50 * 60,
+                org_settings=self.org_settings,
+            ),
+            20,
+        )
+
+        # Mode C: after_checkout_only (legacy)
+        self.org_settings.overtime_policy_mode = 'after_checkout_only'
+        self.org_settings.save()
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 25), time(17, 0), 10,
+                first_check_in=time(11, 0),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=6 * 3600 + 25 * 60,
+                org_settings=self.org_settings,
+            ),
+            25,
+        )
+
+        # Master switch OFF: always 0m
+        self.org_settings.overtime_enabled = False
+        self.org_settings.save()
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(19, 0), time(17, 0), 10,
+                first_check_in=time(9, 30),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=9 * 3600 + 30 * 60,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+
+    def test_deduct_breaks_from_overtime_and_checkout_api(self):
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+        self.org_settings.deduct_breaks_from_overtime = True
+        self.org_settings.save()
+        self.client.force_authenticate(user=self.emp_user)
+
+        with patch('attendance.api.views.nepali_datetime.datetime') as mock_dt:
+            # Check in on time 09:30
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 9, 30, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            # 45m lunch break (is_break=True) -> MUST deduct from OT
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 13, 0, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'lunch'}).status_code, status.HTTP_201_CREATED)
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 13, 45, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/end/').status_code, status.HTTP_200_OK)
+
+            # 30m client meeting (is_break=False) -> must NOT deduct from OT
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 15, 0, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/start/', {'category': 'meeting', 'note': 'Client'}).status_code, status.HTTP_201_CREATED)
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 15, 30, 0)
+            self.assertEqual(self.client.post('/api/attendance/activities/end/').status_code, status.HTTP_200_OK)
+
+            # Check out 18:00 -> +60m gross minus 45m break = +15m OT (> 10m grace)
+            mock_dt.now.return_value = real_ndt(2083, 9, 5, 18, 0, 0)
+            co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co.status_code, status.HTTP_200_OK)
+            self.assertEqual(co.data['overtime_minutes'], 15)
+
+    def test_correction_request_enforces_strict_overtime_policy(self):
+        # Late check-in 10:00 -> 18:00 under strict_checkin_and_shift must record 0m OT
+        self.client.force_authenticate(user=self.emp_user)
+        r1 = self.client.post('/api/attendance/correction-requests/', {
+            'requested_date': '2083-09-06',
+            'requested_check_in': '10:00:00',
+            'requested_check_out': '18:00:00',
+            'reason': 'Arrived late and stayed late',
+        })
+        self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+
+        self.client.force_authenticate(user=self.admin_user)
+        a1 = self.client.patch(f"/api/attendance/correction-requests/{r1.data['id']}/action/", {'status': 'approved'})
+        self.assertEqual(a1.status_code, status.HTTP_200_OK)
+
+        att = Attendance.objects.get(employee=self.emp, date=nepali_date(2083, 9, 6))
+        self.assertEqual(att.check_ins_outs.first().overtime_minutes, 0)
+
+    def test_csv_cross_day_net_hours_fix_and_work_activity_column(self):
+        from attendance.models import WorkActivityLog
+
+        # Day 1: 09:30 -> 17:00 (7h 30m), 0m break, 45m meeting
+        d1 = nepali_date(2083, 9, 10)
+        att1 = Attendance.objects.create(organization=self.org, employee=self.emp, date=d1)
+        CheckInOut.objects.create(attendance=att1, check_in=time(9, 30), check_out=time(17, 0))
+        WorkActivityLog.objects.create(
+            organization=self.org, employee=self.emp, date=d1,
+            category='meeting', is_break=False,
+            start_time=time(11, 0), end_time=time(11, 45), duration_minutes=45,
+        )
+
+        # Day 2: Missed check-out (0h worked) + 30m lunch break -> must NOT subtract from Day 1's Net Hours!
+        d2 = nepali_date(2083, 9, 11)
+        att2 = Attendance.objects.create(organization=self.org, employee=self.emp, date=d2)
+        CheckInOut.objects.create(attendance=att2, check_in=time(9, 30), check_out=None)
+        WorkActivityLog.objects.create(
+            organization=self.org, employee=self.emp, date=d2,
+            category='lunch', is_break=True,
+            start_time=time(13, 0), end_time=time(13, 30), duration_minutes=30,
+        )
+
+        # 1. Employee personal CSV
+        self.client.force_authenticate(user=self.emp_user)
+        my_res = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=9')
+        self.assertEqual(my_res.status_code, status.HTTP_200_OK)
+        my_csv = my_res.content.decode('utf-8')
+        self.assertIn('Work Activity', my_csv)
+        self.assertIn('Total Work Activity,45m', my_csv)
+        # Net Active Hours must remain 7.50h (7h 30m), NOT 7.00h!
+        self.assertIn('Total Net Active Hours,7h 30m', my_csv)
+        self.assertIn(',7.50h,0m,Present', my_csv)
+
+        # 2. Admin org-wide CSV
+        self.client.force_authenticate(user=self.admin_user)
+        adm_res = self.client.get('/api/attendance/generate-report/?year=2083&month=9')
+        self.assertEqual(adm_res.status_code, status.HTTP_200_OK)
+        adm_csv = adm_res.content.decode('utf-8')
+        self.assertIn('Total Work Activity (Month)', adm_csv)
+        self.assertIn('45m', adm_csv)
+        # Net Active Hours (Month) must be 7h 30m, NOT 7h 0m!
+        self.assertIn('7h 30m', adm_csv)
+        self.assertNotIn('7h 0m', adm_csv)
+
+    def test_monthly_target_hours_aligned_to_org_settings_shift(self):
+        # Org opening/closing is 09:00-17:00 (8h), but OrganizationSettings shift is 09:30-17:00 (7.5h)
+        self.client.force_authenticate(user=self.emp_user)
+        res = self.client.get(f'/api/attendance/total-working-hour/{self.emp.id}/?year=2083&month=9')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        remaining = float(res.data['remaining_working_hour'])
+        # 2083-09 has 26 non-Saturday working days -> 26 * 7.5 = 195.0h (NOT 26 * 8.0 = 208.0h)
+        self.assertEqual(round(remaining * 2) % 15, 0)
+        self.assertLess(remaining, 200.0)
+
+    def test_admin_can_update_and_validate_global_overtime_settings(self):
+        self.client.force_authenticate(user=self.admin_user)
+        ok_res = self.client.patch('/api/organization/settings/', {
+            'overtime_enabled': False,
+            'overtime_policy_mode': 'full_shift_duration',
+            'overtime_checkin_grace_minutes': 20,
+            'deduct_breaks_from_overtime': True,
+        }, format='json')
+        self.assertEqual(ok_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(ok_res.data['overtime_enabled'])
+        self.assertEqual(ok_res.data['overtime_policy_mode'], 'full_shift_duration')
+        self.assertEqual(ok_res.data['overtime_checkin_grace_minutes'], 20)
+        self.assertTrue(ok_res.data['deduct_breaks_from_overtime'])
+
+        bad_res = self.client.patch('/api/organization/settings/', {
+            'overtime_checkin_grace_minutes': 250,
+        }, format='json')
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
 
 
 

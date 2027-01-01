@@ -107,7 +107,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _enforceCheckInWindow = false;
   String? _shiftCheckInTime;
   String? _shiftCheckOutTime;
+  String? _firstCheckInTime;
+  bool _overtimeEnabled = true;
+  String _overtimePolicyMode = 'strict_checkin_and_shift';
+  int _overtimeCheckInGraceMinutes = 15;
   int _overtimeGraceMinutes = 10;
+  bool _deductBreaksFromOvertime = false;
   bool _isWithinCheckInWindow = true;
   String? _checkInWindowMessage;
   bool _isAutoCheckedOutToday = false;
@@ -134,6 +139,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   final _officeRadiusCtrl = TextEditingController(text: '100');
   final _maxFreeCorrectionsCtrl = TextEditingController(text: '2');
   final _correctionPenaltyCtrl = TextEditingController(text: '0.5');
+  final _overtimeCheckInGraceCtrl = TextEditingController(text: '15');
   final _overtimeGraceCtrl = TextEditingController(text: '10');
   final _maxDailyBreakCtrl = TextEditingController(text: '60');
   bool _enableInOffice = true;
@@ -142,6 +148,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _countRejectedCorrections = false;
   String _settingsCheckoutMode = 'auto';
   bool _settingsEnforceCheckInWindow = false;
+  bool _settingsOvertimeEnabled = true;
+  String _settingsOvertimePolicyMode = 'strict_checkin_and_shift';
+  bool _settingsDeductBreaksFromOvertime = false;
   TimeOfDay? _settingsCheckInTime = const TimeOfDay(hour: 9, minute: 30);
   TimeOfDay? _settingsCheckOutTime = const TimeOfDay(hour: 17, minute: 0);
   bool _geofenceLoading = false;
@@ -212,6 +221,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     _officeRadiusCtrl.dispose();
     _maxFreeCorrectionsCtrl.dispose();
     _correctionPenaltyCtrl.dispose();
+    _overtimeCheckInGraceCtrl.dispose();
     _overtimeGraceCtrl.dispose();
     _maxDailyBreakCtrl.dispose();
     _activityNoteCtrl.dispose();
@@ -464,11 +474,49 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
       final end = _parseTimeOfDay(_shiftCheckOutTime);
       int previewOt = 0;
-      if (end != null) {
+      if (_overtimeEnabled && end != null) {
         final now = DateTime.now();
-        final diff = (now.hour * 60 + now.minute) - (end.hour * 60 + end.minute);
-        if (diff > _overtimeGraceMinutes) {
-          previewOt = diff;
+        final nowMins = now.hour * 60 + now.minute;
+        final endMins = end.hour * 60 + end.minute;
+        final afterEnd = nowMins - endMins;
+        if (afterEnd > _overtimeGraceMinutes) {
+          final breakDeduct =
+              _deductBreaksFromOvertime ? _todayBreakMinutes : 0;
+          if (_overtimePolicyMode == 'after_checkout_only') {
+            final adj = afterEnd - breakDeduct;
+            if (adj > _overtimeGraceMinutes) {
+              previewOt = adj;
+            }
+          } else {
+            final start = _parseTimeOfDay(_shiftCheckInTime);
+            final firstCi = _parseTimeOfDay(_firstCheckInTime ?? _checkInTime);
+            if (start != null && firstCi != null) {
+              final startMins = start.hour * 60 + start.minute;
+              final firstCiMins = firstCi.hour * 60 + firstCi.minute;
+              final shiftDur = endMins - startMins;
+              final lateness = firstCiMins - startMins;
+              final extraSecs =
+                  DateTime.now().difference(_statusFetchedAt).inSeconds;
+              final workedMins =
+                  ((_elapsedSecondsToday + extraSecs) / 60).floor() -
+                      breakDeduct;
+              final netOverShift = workedMins - shiftDur;
+              final eligible =
+                  netOverShift < afterEnd ? netOverShift : afterEnd;
+              if (_overtimePolicyMode == 'strict_checkin_and_shift') {
+                if (lateness <= _overtimeCheckInGraceMinutes &&
+                    eligible > _overtimeGraceMinutes) {
+                  previewOt = eligible;
+                }
+              } else {
+                if (eligible > _overtimeGraceMinutes) {
+                  previewOt = eligible;
+                }
+              }
+            } else {
+              previewOt = _overtimeMinutesToday;
+            }
+          }
         }
       }
       final toastText = previewOt > 0
@@ -575,6 +623,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         setState(() {
           _isCheckedIn = d['is_checked_in'] == true;
           _checkInTime = d['check_in_time']?.toString();
+          _firstCheckInTime = d['first_check_in_time']?.toString();
           _hasCheckedOutToday = d['has_checked_out_today'] == true;
           _completedSecondsToday =
               ((d['completed_seconds_today'] ?? 0) as num).toInt();
@@ -585,8 +634,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           _enforceCheckInWindow = d['enforce_check_in_window'] == true;
           _shiftCheckInTime = d['check_in_time_window']?.toString();
           _shiftCheckOutTime = d['check_out_time_window']?.toString();
+          _overtimeEnabled = d['overtime_enabled'] ?? true;
+          _overtimePolicyMode =
+              (d['overtime_policy_mode'] ?? 'strict_checkin_and_shift')
+                  .toString();
+          _overtimeCheckInGraceMinutes =
+              ((d['overtime_checkin_grace_minutes'] ?? 15) as num).toInt();
           _overtimeGraceMinutes =
               ((d['overtime_grace_minutes'] ?? 10) as num).toInt();
+          _deductBreaksFromOvertime =
+              d['deduct_breaks_from_overtime'] == true;
           _isWithinCheckInWindow = d['is_within_check_in_window'] != false;
           _checkInWindowMessage = d['check_in_window_message']?.toString();
           _isAutoCheckedOutToday = d['is_auto_checked_out_today'] == true;
@@ -1200,8 +1257,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               _parseTimeOfDay(d['check_in_time']?.toString());
           _settingsCheckOutTime =
               _parseTimeOfDay(d['check_out_time']?.toString());
+          _settingsOvertimeEnabled = d['overtime_enabled'] ?? true;
+          _settingsOvertimePolicyMode =
+              (d['overtime_policy_mode'] ?? 'strict_checkin_and_shift')
+                  .toString();
+          _overtimeCheckInGraceCtrl.text =
+              '${d['overtime_checkin_grace_minutes'] ?? 15}';
           _overtimeGraceCtrl.text =
               '${d['overtime_grace_minutes'] ?? 10}';
+          _settingsDeductBreaksFromOvertime =
+              d['deduct_breaks_from_overtime'] == true;
           _maxDailyBreakCtrl.text =
               '${d['max_daily_break_minutes'] ?? 60}';
           _geofenceLoading = false;
@@ -1275,8 +1340,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         'enforce_check_in_window': _settingsEnforceCheckInWindow,
         'check_in_time': _formatTimeForApi(_settingsCheckInTime),
         'check_out_time': _formatTimeForApi(_settingsCheckOutTime),
+        'overtime_enabled': _settingsOvertimeEnabled,
+        'overtime_policy_mode': _settingsOvertimePolicyMode,
+        'overtime_checkin_grace_minutes':
+            int.tryParse(_overtimeCheckInGraceCtrl.text.trim()) ?? 15,
         'overtime_grace_minutes':
             int.tryParse(_overtimeGraceCtrl.text.trim()) ?? 10,
+        'deduct_breaks_from_overtime': _settingsDeductBreaksFromOvertime,
         'max_daily_break_minutes':
             int.tryParse(_maxDailyBreakCtrl.text.trim()) ?? 60,
         'max_free_corrections_per_month':
@@ -5551,19 +5621,231 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                   ),
                 ),
 
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _overtimeGraceCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Overtime Grace Period (Minutes)',
-                    hintText: 'e.g. 10',
-                    helperText:
-                        'Check-outs exceeding Check-Out Time + grace minutes are flagged as Overtime (counted from Check-Out Time) in both modes.',
-                    helperMaxLines: 2,
-                    prefixIcon: Icon(Iconsax.timer_start, size: 18),
+                const SizedBox(height: 14),
+                Divider(color: context.border, height: 1),
+                const SizedBox(height: 14),
+
+                // Global Overtime Policy Section
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Iconsax.clock,
+                        size: 18,
+                        color: Color(0xFFF59E0B),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Global Overtime Policy',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                              color: context.textPrimary,
+                            ),
+                          ),
+                          const Text(
+                            'Controls overtime eligibility across check-outs, auto check-outs, live badges & approved corrections.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    title: const Text(
+                      'Enable Overtime Tracking',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      'Turn off to record 0m Overtime organization-wide going forward.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: _settingsOvertimeEnabled,
+                    onChanged: (v) =>
+                        setState(() => _settingsOvertimeEnabled = v),
+                    activeThumbColor: const Color(0xFFF59E0B),
+                    contentPadding: EdgeInsets.zero,
                   ),
                 ),
+
+                if (_settingsOvertimeEnabled) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Overtime Calculation Mode',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: context.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ...([
+                    (
+                      'strict_checkin_and_shift',
+                      'Strict Check-In + Full Shift (Recommended)',
+                      'Must check in within Check-In Grace, complete full shift hours, and check out after Check-Out Time + OT Grace. Late arrivals earn 0m OT.',
+                      Iconsax.shield_tick,
+                      const Color(0xFF10B981),
+                    ),
+                    (
+                      'full_shift_duration',
+                      'Full Shift Duration (Make-Up Late Time)',
+                      'Late check-in is allowed, but employees must complete full shift hours AND stay past Check-Out Time + OT Grace before earning OT.',
+                      Iconsax.timer_1,
+                      AppColors.primary,
+                    ),
+                    (
+                      'after_checkout_only',
+                      'After Check-Out Time Only (Legacy)',
+                      'Counts any check-out past Check-Out Time + OT Grace regardless of arrival time or total shift hours worked.',
+                      Iconsax.clock,
+                      const Color(0xFFF59E0B),
+                    ),
+                  ].map((item) {
+                    final value = item.$1;
+                    final title = item.$2;
+                    final subtitle = item.$3;
+                    final icon = item.$4;
+                    final color = item.$5;
+                    final selected = _settingsOvertimePolicyMode == value;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => setState(
+                            () => _settingsOvertimePolicyMode = value),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? color.withValues(alpha: 0.08)
+                                : context.card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected ? color : context.border,
+                              width: selected ? 1.6 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(icon, size: 18, color: color),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            title,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: selected
+                                                  ? color
+                                                  : context.textPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                        Icon(
+                                          selected
+                                              ? Iconsax.tick_circle5
+                                              : Iconsax.record,
+                                          size: 17,
+                                          color: selected
+                                              ? color
+                                              : AppColors.textSecondary,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      subtitle,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  })),
+                  const SizedBox(height: 8),
+                  if (_settingsOvertimePolicyMode ==
+                      'strict_checkin_and_shift') ...[
+                    TextField(
+                      controller: _overtimeCheckInGraceCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Check-In Grace for Overtime (Minutes)',
+                        hintText: 'e.g. 15',
+                        helperText:
+                            'Employees arriving later than Check-In Time + this grace (e.g. > 9:45 AM for a 9:30 AM shift) are ineligible for Overtime that day.',
+                        helperMaxLines: 2,
+                        prefixIcon: Icon(Iconsax.login, size: 18),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  TextField(
+                    controller: _overtimeGraceCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Overtime Grace Period (Minutes)',
+                      hintText: 'e.g. 10',
+                      helperText:
+                          'Minimum extra minutes required after Check-Out Time before Overtime triggers (once exceeded, OT counts from shift end).',
+                      helperMaxLines: 2,
+                      prefixIcon: Icon(Iconsax.timer_start, size: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile(
+                      title: const Text(
+                        'Deduct Break Time from Overtime',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      subtitle: const Text(
+                        'When enabled, logged breaks (Lunch, Tea, Personal) are subtracted from worked hours before calculating Overtime. Meetings & Field Visits are never deducted.',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: _settingsDeductBreaksFromOvertime,
+                      onChanged: (v) => setState(
+                          () => _settingsDeductBreaksFromOvertime = v),
+                      activeThumbColor: const Color(0xFFF59E0B),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                ],
+
                 if (_settingsCheckoutMode == 'auto') ...[
                   const SizedBox(height: 10),
                   Container(
