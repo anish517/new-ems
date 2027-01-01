@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -15,6 +16,7 @@ import '../../../core/providers/date_provider.dart';
 import '../../../core/providers/settings_provider.dart';
 import 'employee_attendance_logs_screen.dart';
 import '../widgets/live_attendance_timer.dart';
+import '../widgets/attendance_analytics_chart.dart';
 import '../../../shared/widgets/responsive_grid_list.dart';
 import '../../../shared/widgets/nepali_date_picker.dart';
 
@@ -2914,49 +2916,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     );
   }
 
-  Widget _buildCheckInUI(bool isMobile) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // KPI Stats Row
-          if (_stats != null) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: _StatBox(
-                    'Hours Worked',
-                    '${_stats!['total_working_hour']}h',
-                    Iconsax.timer_1,
-                    AppColors.primary,
-                    isMobile,
-                  ),
-                ),
-                SizedBox(width: isMobile ? 6 : 12),
-                Expanded(
-                  child: _StatBox(
-                    'Days Present',
-                    '${_stats!['total_no_of_days_present']} Days',
-                    Iconsax.calendar_tick,
-                    AppColors.success,
-                    isMobile,
-                  ),
-                ),
-                SizedBox(width: isMobile ? 6 : 12),
-                Expanded(
-                  child: _StatBox(
-                    'Remaining Target',
-                    '${_stats!['remaining_working_hour']}h',
-                    Iconsax.clock,
-                    const Color(0xFFF59E0B),
-                    isMobile,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-          ],
-
-          // Interactive Check-In Status Card
-          Container(
+  Widget _buildCheckInUI(bool isMobile) {
+    final Widget checkInHeroCard = Container(
             width: double.infinity,
             padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
@@ -2980,6 +2941,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               ],
             ),
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (_remoteStatus == 'active' ||
                     _remoteStatus == 'scheduled' ||
@@ -3234,7 +3196,86 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 ),
               ],
             ),
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // KPI Stats Row
+        if (_stats != null) ...[
+          Row(
+            children: [
+              Expanded(
+                child: _StatBox(
+                  'Hours Worked',
+                  '${_stats!['total_working_hour']}h',
+                  Iconsax.timer_1,
+                  AppColors.primary,
+                  isMobile,
+                ),
+              ),
+              SizedBox(width: isMobile ? 6 : 12),
+              Expanded(
+                child: _StatBox(
+                  'Days Present',
+                  '${_stats!['total_no_of_days_present']} Days',
+                  Iconsax.calendar_tick,
+                  AppColors.success,
+                  isMobile,
+                ),
+              ),
+              SizedBox(width: isMobile ? 6 : 12),
+              Expanded(
+                child: _StatBox(
+                  'Remaining Target',
+                  '${_stats!['remaining_working_hour']}h',
+                  Iconsax.clock,
+                  const Color(0xFFF59E0B),
+                  isMobile,
+                ),
+              ),
+            ],
           ),
+          const SizedBox(height: 20),
+        ],
+
+        // Interactive Check-In Card (paired side-by-side with Analytics Chart on Web)
+        if (kIsWeb)
+          LayoutBuilder(
+            builder: (context, heroConstraints) {
+              final chartCard = AttendanceAnalyticsChart(
+                dailyHistory: _dailyHistory,
+                shiftCheckInTime: _shiftCheckInTime,
+                shiftCheckOutTime: _shiftCheckOutTime,
+                isCheckedIn: _isCheckedIn,
+                elapsedSecondsToday: _elapsedSecondsToday,
+                todayBreakMinutes: _todayBreakMinutes,
+                overtimeMinutesToday: _overtimeMinutesToday,
+              );
+              if (heroConstraints.maxWidth >= 860) {
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 5, child: checkInHeroCard),
+                      const SizedBox(width: 20),
+                      Expanded(flex: 7, child: chartCard),
+                    ],
+                  ),
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  checkInHeroCard,
+                  const SizedBox(height: 16),
+                  chartCard,
+                ],
+              );
+            },
+          )
+        else
+          checkInHeroCard,
 
           if (_lastAction != null) ...[
             const SizedBox(height: 16),
@@ -3571,6 +3612,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           ],
         ],
       );
+  }
 
   Widget _buildBreakActivityCard(bool isMobile) {
     final active = _activeActivity;
