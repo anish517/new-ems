@@ -2385,6 +2385,240 @@ class OvertimeApprovalRequestTests(TestCase):
             self.assertEqual(resub.status_code, status.HTTP_201_CREATED)
 
 
+class LateArrivalRequestTests(TestCase):
+    """
+    Tests for the Late Arrival Request workflow:
+    - Advance notice (today/future) & recent excuse (up to 3 days back)
+    - Admin approval sets is_late_approved on Attendance List & CSVs
+    - Extends strict Overtime check-in grace up to approved expected_arrival_time
+      (employee still must arrive by approved time & complete full shift hours)
+    - Duplicate active guard (409), rejection & re-submission, role permissions (403)
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="Late Arrival Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Delivery")
+        self.post = Post.objects.create(department=self.dept, title="Developer")
+
+        self.admin_user = Account.objects.create(
+            email="late.admin@test.com", first_name="Late", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="late.emp@test.com", first_name="Late", last_name="Staff"
+        )
+        self.emp = Employee.objects.create(
+            user=self.emp_user,
+            post=self.post,
+            phone_no="9800000401",
+            official_email="late.emp@test.com",
+            personal_email="late.emp.p@test.com",
+            father_name="Father Late",
+        )
+
+        self.office_lat, self.office_lng = 27.7042, 85.3067
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=self.office_lat,
+            office_longitude=self.office_lng,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+            checkout_mode='manual',
+            enforce_check_in_window=False,
+            check_in_time=time(9, 30),
+            check_out_time=time(17, 0),
+            overtime_enabled=True,
+            overtime_policy_mode='strict_checkin_and_shift',
+            overtime_checkin_grace_minutes=10,
+            overtime_grace_minutes=10,
+            deduct_breaks_from_overtime=False,
+            require_overtime_approval=False,
+        )
+
+    def test_approved_late_arrival_extends_ot_grace_and_marks_logs_and_csv(self):
+        import nepali_datetime
+        from unittest.mock import patch
+        from attendance.schedule_utils import compute_overtime_minutes
+
+        # Unit check: without approved late arrival, 10:25 -> 18:30 (8h 05m) gets 0m OT
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(18, 30), time(17, 0), 10,
+                first_check_in=time(10, 25),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=8 * 3600 + 5 * 60,
+                org_settings=self.org_settings,
+            ),
+            0,
+        )
+        # With approved late arrival 10:30: 10:25 -> 18:30 (8h 05m = +35m over 7h 30m shift) -> +35m OT!
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(18, 30), time(17, 0), 10,
+                first_check_in=time(10, 25),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=8 * 3600 + 5 * 60,
+                org_settings=self.org_settings,
+                approved_late_arrival_time=time(10, 30),
+            ),
+            35,
+        )
+        # Arrived AFTER approved 10:30 (10:35) -> still 0m OT!
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(18, 30), time(17, 0), 10,
+                first_check_in=time(10, 35),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 55 * 60,
+                org_settings=self.org_settings,
+                approved_late_arrival_time=time(10, 30),
+            ),
+            0,
+        )
+        # Arrived by 10:25 but left at 17:30 (7h 05m < 7h 30m shift) -> still 0m OT!
+        self.assertEqual(
+            compute_overtime_minutes(
+                time(17, 30), time(17, 0), 10,
+                first_check_in=time(10, 25),
+                scheduled_check_in=time(9, 30),
+                total_worked_seconds=7 * 3600 + 5 * 60,
+                org_settings=self.org_settings,
+                approved_late_arrival_time=time(10, 30),
+            ),
+            0,
+        )
+
+        # Full API flow: employee requests 10:30 arrival -> admin approves -> check-in 10:25 -> check-out 18:30 -> +35m OT & CSV badges
+        real_ndt = nepali_datetime.datetime
+        with patch('nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 9, 18, 8, 45, 0)
+            self.client.force_authenticate(user=self.emp_user)
+            req = self.client.post('/api/attendance/late-arrival-requests/', {
+                'requested_date': '2083-09-18',
+                'expected_arrival_time': '10:30:00',
+                'reason': 'Morning hospital visit',
+            }, format='json')
+            self.assertEqual(req.status_code, status.HTTP_201_CREATED)
+            self.assertFalse(req.data['arrival_summary']['has_checked_in'])
+
+            # Admin approves
+            self.client.force_authenticate(user=self.admin_user)
+            app = self.client.patch(f"/api/attendance/late-arrival-requests/{req.data['id']}/action/", {
+                'status': 'approved',
+                'admin_note': 'Approved, take care',
+            }, format='json')
+            self.assertEqual(app.status_code, status.HTTP_200_OK)
+            self.assertEqual(app.data['status'], 'approved')
+
+            # Employee checks in at 10:25 and checks out at 18:30 -> +35m OT
+            self.client.force_authenticate(user=self.emp_user)
+            mock_dt.now.return_value = real_ndt(2083, 9, 18, 10, 25, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            mock_dt.now.return_value = real_ndt(2083, 9, 18, 18, 30, 0)
+            co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co.status_code, status.HTTP_200_OK)
+            self.assertEqual(co.data['overtime_minutes'], 35)
+
+            # Attendance List shows is_late_approved=True
+            list_res = self.client.get(f'/api/attendance/list/?employee={self.emp.id}')
+            row = list_res.data['results'][0]
+            self.assertTrue(row['is_late_approved'])
+            self.assertEqual(row['approved_late_arrival_time'], '10:30:00')
+
+            # Employee CSV includes (Late Approved)
+            my_csv = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=9').content.decode('utf-8')
+            self.assertIn('Present (Late Approved)', my_csv)
+
+            # Admin CSV includes Approved Late Arrivals column with 1
+            self.client.force_authenticate(user=self.admin_user)
+            adm_csv = self.client.get('/api/attendance/generate-report/?year=2083&month=9').content.decode('utf-8')
+            self.assertIn('Approved Late Arrivals', adm_csv)
+            self.assertIn(',35m,1\r\n', adm_csv)
+
+    def test_late_arrival_window_duplicates_rejection_and_permissions(self):
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+        with patch('nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 9, 20, 9, 0, 0)
+
+            # Admin cannot submit employee late arrival request (403)
+            self.client.force_authenticate(user=self.admin_user)
+            self.assertEqual(
+                self.client.post('/api/attendance/late-arrival-requests/', {
+                    'requested_date': '2083-09-20',
+                    'expected_arrival_time': '10:30:00',
+                    'reason': 'Admin test',
+                }, format='json').status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+            # > 3 days back -> 400
+            self.client.force_authenticate(user=self.emp_user)
+            self.assertEqual(
+                self.client.post('/api/attendance/late-arrival-requests/', {
+                    'requested_date': '2083-09-15',
+                    'expected_arrival_time': '10:30:00',
+                    'reason': 'Too old',
+                }, format='json').status_code,
+                status.HTTP_400_BAD_REQUEST,
+            )
+
+            # Future date (advance notice) -> 201
+            r1 = self.client.post('/api/attendance/late-arrival-requests/', {
+                'requested_date': '2083-09-22',
+                'expected_arrival_time': '10:15:00',
+                'reason': 'Bank work',
+            }, format='json')
+            self.assertEqual(r1.status_code, status.HTTP_201_CREATED)
+
+            # Duplicate active -> 409
+            self.assertEqual(
+                self.client.post('/api/attendance/late-arrival-requests/', {
+                    'requested_date': '2083-09-22',
+                    'expected_arrival_time': '10:30:00',
+                    'reason': 'Duplicate',
+                }, format='json').status_code,
+                status.HTTP_409_CONFLICT,
+            )
+
+            # Employee cannot self-approve -> 403
+            self.assertEqual(
+                self.client.patch(f"/api/attendance/late-arrival-requests/{r1.data['id']}/action/", {
+                    'status': 'approved',
+                }, format='json').status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+            # Admin rejects -> employee can re-submit
+            self.client.force_authenticate(user=self.admin_user)
+            self.assertEqual(
+                self.client.patch(f"/api/attendance/late-arrival-requests/{r1.data['id']}/action/", {
+                    'status': 'rejected',
+                    'admin_note': 'Morning standup required',
+                }, format='json').status_code,
+                status.HTTP_200_OK,
+            )
+
+            self.client.force_authenticate(user=self.emp_user)
+            r2 = self.client.post('/api/attendance/late-arrival-requests/', {
+                'requested_date': '2083-09-22',
+                'expected_arrival_time': '10:00:00',
+                'reason': 'Rescheduled earlier',
+            }, format='json')
+            self.assertEqual(r2.status_code, status.HTTP_201_CREATED)
+
+
+
 
 
 

@@ -9,6 +9,7 @@ from attendance.models import (
     RemoteWorkRequest,
     AttendanceCorrectionRequest,
     OvertimeRequest,
+    LateArrivalRequest,
     WorkActivityLog,
 )
 
@@ -442,6 +443,11 @@ def compute_overtime_clock_summary(employee, target_date, org_settings=None):
     elif not last_co:
         warning = 'Currently clocked in (not checked out yet — pre-approval caps final OT on checkout).'
     elif org_settings and org_settings.check_out_time:
+        approved_late = LateArrivalRequest.objects.filter(
+            employee=employee,
+            requested_date=target_date,
+            status='approved',
+        ).first()
         policy_eligible = compute_overtime_minutes(
             last_co,
             org_settings.check_out_time,
@@ -451,6 +457,7 @@ def compute_overtime_clock_summary(employee, target_date, org_settings=None):
             total_worked_seconds=worked_secs,
             break_minutes=break_mins,
             org_settings=org_settings,
+            approved_late_arrival_time=approved_late.expected_arrival_time if approved_late else None,
         )
         if policy_eligible == 0:
             warning = '0m policy-eligible under Global Overtime Policy (late check-in, incomplete shift, or within grace).'
@@ -590,6 +597,170 @@ class OvertimeRequestSerializer(serializers.ModelSerializer):
     def validate_reason(self, value):
         if not value or not str(value).strip():
             raise serializers.ValidationError('Please provide a reason for the overtime request.')
+        return str(value).strip()
+
+
+def compute_late_arrival_summary(employee, target_date, expected_arrival_time, org_settings=None):
+    """
+    Compares an employee's requested expected_arrival_time against their actual
+    Check-In time on target_date so Admins reviewing a LateArrivalRequest have full context.
+    """
+    import datetime as _py_dt
+    from attendance.schedule_utils import format_time_12h
+    from organization.models import OrganizationSettings
+
+    if org_settings is None and employee is not None:
+        org = getattr(employee, 'organization', None)
+        if org:
+            org_settings = OrganizationSettings.objects.filter(organization=org).first()
+
+    att = Attendance.objects.filter(
+        employee=employee,
+        date=target_date,
+    ).prefetch_related('check_ins_outs').first()
+
+    first_ci = None
+    if att:
+        cios = sorted(list(att.check_ins_outs.all()), key=lambda c: c.id)
+        first_ci = next((c.check_in for c in cios if c.check_in), None)
+
+    sched_in = getattr(org_settings, 'check_in_time', None) if org_settings else None
+    base = _py_dt.date(2000, 1, 1)
+
+    mins_after_shift = 0
+    if expected_arrival_time and sched_in:
+        diff = int((
+            _py_dt.datetime.combine(base, expected_arrival_time)
+            - _py_dt.datetime.combine(base, sched_in)
+        ).total_seconds() // 60)
+        mins_after_shift = max(0, diff)
+
+    if not first_ci:
+        return {
+            'has_checked_in': False,
+            'actual_check_in_time': None,
+            'arrived_within_expected': None,
+            'minutes_after_shift_start': mins_after_shift,
+            'comparison_note': 'Not checked in yet (advance notice).',
+        }
+
+    ci_dt = _py_dt.datetime.combine(base, first_ci)
+    exp_dt = _py_dt.datetime.combine(base, expected_arrival_time) if expected_arrival_time else None
+    if exp_dt is not None:
+        diff_from_expected = int((ci_dt - exp_dt).total_seconds() // 60)
+        within = diff_from_expected <= 0
+        if within:
+            note = f'Checked in at {format_time_12h(first_ci)} (within expected {format_time_12h(expected_arrival_time)}).'
+        else:
+            note = f'Checked in at {format_time_12h(first_ci)} ({diff_from_expected}m after expected {format_time_12h(expected_arrival_time)}).'
+    else:
+        within = None
+        note = f'Checked in at {format_time_12h(first_ci)}.'
+
+    return {
+        'has_checked_in': True,
+        'actual_check_in_time': str(first_ci),
+        'arrived_within_expected': within,
+        'minutes_after_shift_start': mins_after_shift,
+        'comparison_note': note,
+    }
+
+
+class LateArrivalRequestSerializer(serializers.ModelSerializer):
+    employee_name = serializers.SerializerMethodField()
+    employee_email = serializers.SerializerMethodField()
+    employee_id = serializers.IntegerField(source='employee.id', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    reviewed_by_name = serializers.SerializerMethodField()
+    requested_date = serializers.CharField()
+    arrival_summary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LateArrivalRequest
+        fields = [
+            'id',
+            'employee_id',
+            'employee_name',
+            'employee_email',
+            'requested_date',
+            'expected_arrival_time',
+            'reason',
+            'status',
+            'status_display',
+            'admin_note',
+            'reviewed_by_name',
+            'arrival_summary',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'employee_id',
+            'employee_name',
+            'employee_email',
+            'status',
+            'status_display',
+            'admin_note',
+            'reviewed_by_name',
+            'arrival_summary',
+            'created_at',
+            'updated_at',
+        ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['requested_date'] = str(instance.requested_date) if instance.requested_date else None
+        return data
+
+    def get_employee_name(self, obj):
+        if obj.employee and obj.employee.user:
+            name = getattr(obj.employee.user, 'full_name', '')
+            if name and name.strip():
+                return name.strip()
+            first = obj.employee.user.first_name or ''
+            last = obj.employee.user.last_name or ''
+            full = f"{first} {last}".strip()
+            return full if full else obj.employee.user.email
+        return f"Employee #{obj.employee_id}"
+
+    def get_employee_email(self, obj):
+        if obj.employee and obj.employee.user:
+            return obj.employee.user.email
+        return ''
+
+    def get_reviewed_by_name(self, obj):
+        if obj.reviewed_by:
+            name = getattr(obj.reviewed_by, 'full_name', '')
+            if name and name.strip():
+                return name.strip()
+            return obj.reviewed_by.email
+        return None
+
+    def get_arrival_summary(self, obj):
+        org_settings_map = self.context.get('org_settings_map') or {}
+        org_settings = org_settings_map.get(obj.organization_id)
+        return compute_late_arrival_summary(
+            obj.employee,
+            obj.requested_date,
+            obj.expected_arrival_time,
+            org_settings=org_settings,
+        )
+
+    def validate_requested_date(self, value):
+        import datetime as _py_dt
+
+        parsed_date = _parse_bs_date_str(value, 'Late Arrival Date')
+        today_bs = nepali_datetime.datetime.now().date()
+        min_allowed_ad = today_bs.to_datetime_date() - _py_dt.timedelta(days=3)
+        if parsed_date.to_datetime_date() < min_allowed_ad:
+            raise serializers.ValidationError(
+                'Late arrival requests can only be submitted for today, upcoming dates, or up to 3 days back.'
+            )
+        return parsed_date
+
+    def validate_reason(self, value):
+        if not value or not str(value).strip():
+            raise serializers.ValidationError('Please provide a reason for arriving late.')
         return str(value).strip()
 
 

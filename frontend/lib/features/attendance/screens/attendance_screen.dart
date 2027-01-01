@@ -109,6 +109,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   List _adminOvertimeRequests = [];
   bool _overtimeLoading = false;
 
+  // Late arrival requests
+  List _myLateArrivalRequests = [];
+  List _pendingLateArrivalRequests = [];
+  String _adminLateArrivalStatus = 'pending';
+  List _adminLateArrivalRequests = [];
+  bool _lateArrivalLoading = false;
+
   // Schedule, Check-Out Mode & Overtime state (today status)
   String _checkoutMode = 'auto'; // 'manual' | 'auto'
   bool _enforceCheckInWindow = false;
@@ -197,7 +204,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   @override
   void initState() {
     super.initState();
-    _adminTabs = TabController(length: 5, vsync: this);
+    _adminTabs = TabController(length: 6, vsync: this);
     _adminTabs.addListener(() {
       if (_adminTabs.indexIsChanging || _adminTabs.index != _selectedAdminTab) {
         if (mounted) {
@@ -205,6 +212,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
           if (_adminTabs.index == 3) {
             _loadOvertimeRequests();
           } else if (_adminTabs.index == 4) {
+            _loadLateArrivalRequests();
+          } else if (_adminTabs.index == 5) {
             _loadGeofenceSettings();
           }
         }
@@ -618,6 +627,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _loadMyRemoteStatus(),
         _loadMyCorrectionRequests(),
         _loadMyOvertimeRequests(),
+        _loadMyLateArrivalRequests(),
       ]);
     } else {
       await Future.wait([
@@ -625,6 +635,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _loadRemoteList(),
         _loadPendingCorrections(),
         _loadOvertimeRequests(),
+        _loadLateArrivalRequests(),
         _loadGeofenceSettings(),
       ]);
     }
@@ -1532,6 +1543,290 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
       ),
     );
     minsCtrl.dispose();
+    reasonCtrl.dispose();
+  }
+
+  Future<void> _loadMyLateArrivalRequests() async {
+    try {
+      final res = await ApiService()
+          .get('${AppConstants.attendanceBase}/late-arrival-requests/');
+      if (mounted) {
+        setState(() => _myLateArrivalRequests =
+            res.data is List ? res.data : (res.data['results'] ?? []));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadLateArrivalRequests({String? status}) async {
+    if (status != null) _adminLateArrivalStatus = status;
+    setState(() => _lateArrivalLoading = true);
+    try {
+      final url = _adminLateArrivalStatus == 'all'
+          ? '${AppConstants.attendanceBase}/late-arrival-requests/'
+          : '${AppConstants.attendanceBase}/late-arrival-requests/?status=$_adminLateArrivalStatus';
+      final res = await ApiService().get(url);
+
+      final pendingRes = await ApiService().get(
+          '${AppConstants.attendanceBase}/late-arrival-requests/?status=pending');
+      final pendingList = pendingRes.data is List
+          ? pendingRes.data
+          : (pendingRes.data['results'] ?? []);
+
+      if (mounted) {
+        setState(() {
+          _adminLateArrivalRequests =
+              res.data is List ? res.data : (res.data['results'] ?? []);
+          _pendingLateArrivalRequests = pendingList;
+          _lateArrivalLoading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _lateArrivalLoading = false);
+    }
+  }
+
+  Future<void> _submitLateArrivalRequest({
+    required String date,
+    required String expectedArrivalTime,
+    required String reason,
+  }) async {
+    try {
+      await ApiService().post(
+        '${AppConstants.attendanceBase}/late-arrival-requests/',
+        data: {
+          'requested_date': date,
+          'expected_arrival_time': expectedArrivalTime,
+          'reason': reason,
+        },
+      );
+      _showSnack('Late arrival request submitted!', AppColors.success);
+      await _loadMyLateArrivalRequests();
+    } catch (e) {
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
+    }
+  }
+
+  Future<void> _actionLateArrivalRequest(
+    int id,
+    String action,
+    String adminNote,
+  ) async {
+    try {
+      await ApiService().patch(
+        '${AppConstants.attendanceBase}/late-arrival-requests/$id/action/',
+        data: {
+          'status': action,
+          'admin_note': adminNote,
+        },
+      );
+      _showSnack(
+        action == 'approved'
+            ? 'Late arrival request approved!'
+            : 'Late arrival request rejected.',
+        action == 'approved' ? AppColors.success : AppColors.warning,
+      );
+      await _loadLateArrivalRequests();
+    } catch (e) {
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
+    }
+  }
+
+  Future<void> _showLateArrivalRequestSheet() async {
+    final nowBs = NepaliDateTime.now();
+    final todayBs = NepaliDateTime(nowBs.year, nowBs.month, nowBs.day);
+    final minDateAd = DateTime.now().subtract(const Duration(days: 3));
+    final minBs = minDateAd.toNepaliDateTime();
+    final minDateBs = NepaliDateTime(minBs.year, minBs.month, minBs.day);
+
+    NepaliDateTime selectedDate = todayBs;
+    TimeOfDay expectedTime = const TimeOfDay(hour: 10, minute: 0);
+    final reasonCtrl = TextEditingController();
+    String? errorText;
+    bool submitting = false;
+
+    String fmtBs(NepaliDateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: ctx.surface,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF8B5CF6).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Iconsax.timer_pause,
+                      color: Color(0xFF8B5CF6), size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Late Arrival Request',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: ctx.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Notify Admin in advance (today/upcoming) or excuse a recent late arrival (up to 3 days back). Approved late arrivals display on logs/CSV and extend Overtime check-in grace up to your approved arrival time.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        final picked = await showNepaliDatePickerDialog(
+                          context: ctx,
+                          title: 'Late Arrival Date (B.S.)',
+                          initial: selectedDate,
+                          minDate: minDateBs,
+                        );
+                        if (picked != null) {
+                          setDialogState(() {
+                            selectedDate = NepaliDateTime(
+                                picked.year, picked.month, picked.day);
+                            errorText = null;
+                          });
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Date (B.S.)',
+                          prefixIcon: Icon(Iconsax.calendar, size: 18),
+                        ),
+                        child: Text(
+                          fmtBs(selectedDate),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                            color: ctx.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        final picked = await showTimePicker(
+                          context: ctx,
+                          initialTime: expectedTime,
+                        );
+                        if (picked != null) {
+                          setDialogState(() {
+                            expectedTime = picked;
+                            errorText = null;
+                          });
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Expected Arrival Time',
+                          prefixIcon: Icon(Iconsax.clock, size: 18),
+                        ),
+                        child: Text(
+                          _formatTimeOfDay12h(expectedTime),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                            color: ctx.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: reasonCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => setDialogState(() => errorText = null),
+                      decoration: const InputDecoration(
+                        labelText: 'Reason for Late Arrival *',
+                        hintText:
+                            'e.g. Morning medical appointment, heavy traffic...',
+                        prefixIcon: Icon(Iconsax.document_text, size: 18),
+                      ),
+                    ),
+                    if (errorText != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        errorText!,
+                        style: const TextStyle(
+                          color: AppColors.error,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF8B5CF6),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        final reason = reasonCtrl.text.trim();
+                        if (reason.isEmpty) {
+                          setDialogState(() => errorText =
+                              'Please enter a reason for arriving late.');
+                          return;
+                        }
+                        setDialogState(() => submitting = true);
+                        await _submitLateArrivalRequest(
+                          date: fmtBs(selectedDate),
+                          expectedArrivalTime:
+                              _formatTimeForApi(expectedTime) ?? '10:00:00',
+                          reason: reason,
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      },
+                icon: submitting
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Iconsax.send_2, size: 16),
+                label: Text(submitting ? 'Submitting...' : 'Submit Request'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
     reasonCtrl.dispose();
   }
 
@@ -3117,6 +3412,45 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                               spacing: 8,
                               runSpacing: 8,
                               children: [
+                                if (!isAdmin)
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: () =>
+                                          _showLateArrivalRequestSheet(),
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF8B5CF6)
+                                              .withValues(alpha: 0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                              color: const Color(0xFF8B5CF6),
+                                              width: 1.2),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Iconsax.timer_pause,
+                                                size: 15,
+                                                color: Color(0xFF8B5CF6)),
+                                            SizedBox(width: 6),
+                                            Text(
+                                              'Late Arrival',
+                                              style: TextStyle(
+                                                color: Color(0xFF8B5CF6),
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 if (!isAdmin &&
                                     _overtimeEnabled &&
                                     _requireOvertimeApproval)
@@ -3416,6 +3750,43 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                                 ),
                               ),
                               const SizedBox(width: 8),
+                              Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  onTap: () => _showLateArrivalRequestSheet(),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF8B5CF6)
+                                          .withValues(alpha: 0.1),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                          color: const Color(0xFF8B5CF6),
+                                          width: 1.2),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Iconsax.timer_pause,
+                                            size: 16,
+                                            color: Color(0xFF8B5CF6)),
+                                        SizedBox(width: 8),
+                                        Text(
+                                          'Late Arrival',
+                                          style: TextStyle(
+                                            color: Color(0xFF8B5CF6),
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               if (_overtimeEnabled &&
                                   _requireOvertimeApproval) ...[
                                 Material(
@@ -3559,6 +3930,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                         Tab(
                             text:
                                 'Overtime (${_pendingOvertimeRequests.length})'),
+                        Tab(
+                            text:
+                                'Late Arrivals (${_pendingLateArrivalRequests.length})'),
                         const Tab(text: 'Geofence & Rules'),
                       ],
                     ),
@@ -3573,6 +3947,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                   else if (_selectedAdminTab == 3)
                     _buildAdminOvertimeTab()
                   else if (_selectedAdminTab == 4)
+                    _buildAdminLateArrivalTab()
+                  else if (_selectedAdminTab == 5)
                     _buildGeofenceSettingsTab(isMobile),
                 ] else
                   _buildCheckInUI(isMobile),
@@ -4206,6 +4582,87 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 fetchedAt: _historyFetchedAt,
                 onTap: () => _showLogDetails(log))),
 
+          // My Late Arrival Requests
+          if (_myLateArrivalRequests.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'My Late Arrival Requests',
+                  style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                      color: context.textPrimary),
+                ),
+                TextButton.icon(
+                  onPressed: () => _showLateArrivalRequestSheet(),
+                  icon: const Icon(Iconsax.add,
+                      size: 14, color: Color(0xFF8B5CF6)),
+                  label: const Text('New Request',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF8B5CF6))),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ..._myLateArrivalRequests.map((req) => LateArrivalRequestTile(
+                req: req, isAdmin: false, onAction: null)),
+          ] else ...[
+            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: context.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: context.border),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF8B5CF6).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Iconsax.timer_pause,
+                        size: 18, color: Color(0xFF8B5CF6)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Running late or arriving after shift start?',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: context.textPrimary),
+                        ),
+                        const Text(
+                          'Notify Admin in advance or excuse a recent late arrival (up to 3 days back)',
+                          style: TextStyle(
+                              fontSize: 11, color: AppColors.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _showLateArrivalRequestSheet(),
+                    child: const Text('Request',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                            color: Color(0xFF8B5CF6))),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
           // My Overtime Requests (shown when approval gate is active or employee has OT request history)
           if (_overtimeEnabled &&
               (_requireOvertimeApproval || _myOvertimeRequests.isNotEmpty)) ...[
@@ -4774,6 +5231,26 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                           fontSize: 12),
                     ),
                   ),
+                  if (log['is_late_approved'] == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF8B5CF6).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                            color: const Color(0xFF8B5CF6)
+                                .withValues(alpha: 0.45)),
+                      ),
+                      child: const Text(
+                        'Late Approved',
+                        style: TextStyle(
+                          color: Color(0xFF8B5CF6),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
                   if (log['is_overtime'] == true)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -5735,6 +6212,107 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 onAction: (action, approvedMins, note) =>
                     _actionOvertimeRequest(
                         req['id'] as int, action, approvedMins, note),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildAdminLateArrivalTab() {
+    final filters = [
+      {
+        'id': 'pending',
+        'label': 'Pending',
+        'count': _pendingLateArrivalRequests.length
+      },
+      {'id': 'approved', 'label': 'Approved History'},
+      {'id': 'rejected', 'label': 'Rejected History'},
+      {'id': 'all', 'label': 'All Records'},
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: filters.map((f) {
+              final id = f['id'] as String;
+              final isSelected = _adminLateArrivalStatus == id;
+              final count = f['count'] as int?;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilterChip(
+                  label: Text(
+                    count != null ? '${f['label']} ($count)' : '${f['label']}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w800 : FontWeight.w600,
+                      color: isSelected ? Colors.white : context.textPrimary,
+                    ),
+                  ),
+                  selected: isSelected,
+                  selectedColor: const Color(0xFF8B5CF6),
+                  backgroundColor: context.surface,
+                  checkmarkColor: Colors.white,
+                  showCheckmark: false,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFF8B5CF6)
+                          : context.border,
+                    ),
+                  ),
+                  onSelected: (val) {
+                    if (val) {
+                      _loadLateArrivalRequests(status: id);
+                    }
+                  },
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_lateArrivalLoading)
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(40),
+              child: CircularProgressIndicator(color: Color(0xFF8B5CF6)),
+            ),
+          )
+        else if (_adminLateArrivalRequests.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(32),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: context.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: context.border),
+            ),
+            child: Text(
+              _adminLateArrivalStatus == 'approved'
+                  ? 'No approved late arrival requests found.'
+                  : (_adminLateArrivalStatus == 'rejected'
+                      ? 'No rejected late arrival requests found.'
+                      : (_adminLateArrivalStatus == 'pending'
+                          ? 'No pending late arrival requests.'
+                          : 'No late arrival request records found.')),
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          )
+        else
+          ..._adminLateArrivalRequests.map(
+            (req) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: LateArrivalRequestTile(
+                req: req,
+                isAdmin: true,
+                onAction: (action, note) =>
+                    _actionLateArrivalRequest(req['id'] as int, action, note),
               ),
             ),
           ),
@@ -6959,6 +7537,7 @@ class _AttendanceLogTile extends StatelessWidget {
         ? log['overtime_label'].toString()
         : '+${overtimeMinutes}m OT';
     final isAutoCheckedOut = log['is_auto_checked_out'] == true;
+    final isLateApproved = log['is_late_approved'] == true;
     final int breakMinutes = ((log['break_minutes'] ?? 0) as num).toInt();
     final bool isHighBreak = log['is_high_break'] == true;
     final double netHours =
@@ -7147,6 +7726,21 @@ class _AttendanceLogTile extends StatelessWidget {
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.bold,
                                 color: AppColors.primary)),
+                      ),
+                    if (isLateApproved)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF8B5CF6).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('Late Approved',
+                            style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF8B5CF6))),
                       ),
                     if (isRemote)
                       Container(
@@ -8181,6 +8775,351 @@ class _OvertimeRequestTileState extends State<OvertimeRequestTile> {
                           const SizedBox(width: 8),
                           Text(
                             _isProcessing ? 'Saving...' : 'Approve Overtime',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Late Arrival Request Card (Employee & Admin Review) ─────────────────────
+
+class LateArrivalRequestTile extends StatefulWidget {
+  final Map<String, dynamic> req;
+  final bool isAdmin;
+  final Future<void> Function(String action, String adminNote)? onAction;
+
+  const LateArrivalRequestTile({
+    super.key,
+    required this.req,
+    required this.isAdmin,
+    this.onAction,
+  });
+
+  @override
+  State<LateArrivalRequestTile> createState() => _LateArrivalRequestTileState();
+}
+
+class _LateArrivalRequestTileState extends State<LateArrivalRequestTile> {
+  final TextEditingController _noteCtrl = TextEditingController();
+  bool _isProcessing = false;
+
+  @override
+  void dispose() {
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  String _fmt12h(String? raw) {
+    if (raw == null || raw.isEmpty) return '--:--';
+    final parts = raw.split(':');
+    if (parts.length < 2) return raw;
+    final h = int.tryParse(parts[0]) ?? 0;
+    final m = int.tryParse(parts[1]) ?? 0;
+    final period = h >= 12 ? 'PM' : 'AM';
+    final h12 = h % 12 == 0 ? 12 : h % 12;
+    return '$h12:${m.toString().padLeft(2, '0')} $period';
+  }
+
+  Future<void> _handleAction(String action) async {
+    if (_isProcessing || widget.onAction == null) return;
+    setState(() => _isProcessing = true);
+    try {
+      await widget.onAction!(action, _noteCtrl.text.trim());
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = (widget.req['status'] ?? 'pending').toString();
+    final isPending = status == 'pending';
+    final isApproved = status == 'approved';
+    final empName = (widget.req['employee_name'] ?? 'Employee').toString();
+    final reqDate = (widget.req['requested_date'] ?? '').toString();
+    final expectedTime = widget.req['expected_arrival_time']?.toString();
+    final reason = (widget.req['reason'] ?? '').toString();
+    final adminNote = widget.req['admin_note']?.toString();
+    final reviewedBy = widget.req['reviewed_by_name']?.toString();
+    final arrival = widget.req['arrival_summary'] is Map
+        ? widget.req['arrival_summary'] as Map
+        : const {};
+    final comparisonNote = arrival['comparison_note']?.toString();
+    final arrivedWithin = arrival['arrived_within_expected'];
+
+    final statusColor = isApproved
+        ? const Color(0xFF10B981)
+        : (status == 'rejected'
+            ? const Color(0xFFEF4444)
+            : const Color(0xFF8B5CF6));
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: context.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isPending
+              ? const Color(0xFF8B5CF6).withValues(alpha: 0.45)
+              : context.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Iconsax.timer_pause, size: 18, color: statusColor),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.isAdmin
+                          ? '$empName · ${_formatDate(reqDate, fallback: reqDate)}'
+                          : _formatDate(reqDate, fallback: reqDate),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Expected Arrival: ${_fmt12h(expectedTime)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: statusColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  status.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          if (comparisonNote != null && comparisonNote.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: context.card,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: context.border),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    arrivedWithin == false
+                        ? Iconsax.warning_2
+                        : Iconsax.clock,
+                    size: 14,
+                    color: arrivedWithin == true
+                        ? const Color(0xFF10B981)
+                        : (arrivedWithin == false
+                            ? const Color(0xFFF59E0B)
+                            : AppColors.textSecondary),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      comparisonNote,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: arrivedWithin == false
+                            ? const Color(0xFFF59E0B)
+                            : context.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: context.card.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Iconsax.message_text,
+                    size: 14, color: AppColors.textSecondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    reason,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontStyle: FontStyle.italic,
+                      color: context.textPrimary.withValues(alpha: 0.9),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          if (!isPending &&
+              ((adminNote != null && adminNote.isNotEmpty) ||
+                  (reviewedBy != null && reviewedBy.isNotEmpty))) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Iconsax.info_circle,
+                    size: 14, color: AppColors.textSecondary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    [
+                      if (reviewedBy != null && reviewedBy.isNotEmpty)
+                        'Reviewed by $reviewedBy',
+                      if (adminNote != null && adminNote.isNotEmpty)
+                        'Note: $adminNote',
+                    ].join(' · '),
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+          if (widget.isAdmin && isPending && widget.onAction != null) ...[
+            const SizedBox(height: 14),
+            Divider(color: context.border),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _noteCtrl,
+              enabled: !_isProcessing,
+              decoration: InputDecoration(
+                labelText: 'Admin Note (Optional)',
+                hintText: 'e.g. Approved, please make up missed shift hours...',
+                isDense: true,
+                filled: true,
+                fillColor: context.card,
+                prefixIcon: const Icon(Iconsax.edit_2, size: 16),
+                border:
+                    OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap:
+                        _isProcessing ? null : () => _handleAction('rejected'),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: const Color(0xFFEF4444), width: 1.4),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Iconsax.close_circle,
+                              size: 17, color: Color(0xFFEF4444)),
+                          SizedBox(width: 6),
+                          Text(
+                            'Reject',
+                            style: TextStyle(
+                              color: Color(0xFFEF4444),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap:
+                        _isProcessing ? null : () => _handleAction('approved'),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_isProcessing)
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white),
+                            )
+                          else
+                            const Icon(Iconsax.tick_circle,
+                                size: 17, color: Colors.white),
+                          const SizedBox(width: 8),
+                          Text(
+                            _isProcessing ? 'Saving...' : 'Approve Late Arrival',
                             style: const TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.w800,

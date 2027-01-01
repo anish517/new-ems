@@ -37,6 +37,7 @@ def compute_overtime_minutes(
     total_worked_seconds: float | None = None,
     break_minutes: int = 0,
     org_settings=None,
+    approved_late_arrival_time: _py_dt.time | None = None,
 ) -> int:
     """
     Computes overtime minutes according to the organization's Global Overtime Policy:
@@ -111,6 +112,10 @@ def compute_overtime_minutes(
     first_in_dt = _py_dt.datetime.combine(_BASE_DAY, first_check_in)
     if mode == "strict_checkin_and_shift":
         max_allowed_in_dt = scheduled_in_dt + _py_dt.timedelta(minutes=checkin_grace)
+        if approved_late_arrival_time is not None:
+            approved_dt = _py_dt.datetime.combine(_BASE_DAY, approved_late_arrival_time)
+            if approved_dt > max_allowed_in_dt:
+                max_allowed_in_dt = approved_dt
         if first_in_dt > max_allowed_in_dt:
             return 0
 

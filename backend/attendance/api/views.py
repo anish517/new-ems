@@ -13,6 +13,7 @@ from attendance.models import (
     RemoteWorkRequest,
     AttendanceCorrectionRequest,
     OvertimeRequest,
+    LateArrivalRequest,
     WorkActivityLog,
 )
 from attendance.utils import is_within_radius
@@ -34,7 +35,9 @@ from .serializers import (
     RemoteWorkRequestSerializer,
     AttendanceCorrectionRequestSerializer,
     OvertimeRequestSerializer,
+    LateArrivalRequestSerializer,
     compute_overtime_clock_summary,
+    compute_late_arrival_summary,
     get_monthly_correction_stats,
 )
 from rest_framework_simplejwt.tokens import AccessToken
@@ -475,6 +478,9 @@ class CheckOut(APIView):
                     is_break=True,
                 )
             )
+            approved_late_time = _get_approved_late_arrival_time(
+                request.user.employee, att.date
+            )
             ot_mins = compute_overtime_minutes(
                 check_in.check_out,
                 org_settings.check_out_time,
@@ -484,6 +490,7 @@ class CheckOut(APIView):
                 total_worked_seconds=day_worked_secs,
                 break_minutes=day_break_mins,
                 org_settings=org_settings,
+                approved_late_arrival_time=approved_late_time,
             )
             # Keep any existing pending/approved OvertimeRequest snapshot synced with actual clock OT
             OvertimeRequest.objects.filter(
@@ -510,6 +517,16 @@ class CheckOut(APIView):
             "overtime_label": format_overtime_label(check_in.overtime_minutes),
             "is_auto_checked_out": check_in.is_auto_checked_out,
         })
+
+
+def _get_approved_late_arrival_time(employee, target_date):
+    """Returns expected_arrival_time if employee has an Admin-approved LateArrivalRequest for target_date."""
+    req = LateArrivalRequest.objects.filter(
+        employee=employee,
+        requested_date=target_date,
+        status='approved',
+    ).first()
+    return req.expected_arrival_time if req else None
 
 
 def _resolve_approved_overtime(employee, target_date, policy_ot_minutes, org_settings, approved_override=None):
@@ -692,6 +709,7 @@ class TodayAttendanceStatusAPIView(APIView):
             else 0
         )
         eligible_ot_today = 0
+        approved_late_today = _get_approved_late_arrival_time(employee, today)
         if org_settings and org_settings.check_out_time:
             if open_checkin is not None:
                 eligible_ot_today = compute_overtime_minutes(
@@ -703,6 +721,7 @@ class TodayAttendanceStatusAPIView(APIView):
                     total_worked_seconds=timing['live_elapsed_seconds'],
                     break_minutes=act_summary['break_minutes'],
                     org_settings=org_settings,
+                    approved_late_arrival_time=approved_late_today,
                 )
                 live_credited = _resolve_approved_overtime(
                     employee, today, eligible_ot_today, org_settings
@@ -720,6 +739,7 @@ class TodayAttendanceStatusAPIView(APIView):
                         total_worked_seconds=timing['completed_seconds'],
                         break_minutes=act_summary['break_minutes'],
                         org_settings=org_settings,
+                        approved_late_arrival_time=approved_late_today,
                     )
 
         schedule_meta.update({
@@ -818,9 +838,10 @@ class AttendanceListAPIView(APIView):
             else 60
         )
 
-        # Bulk-fetch WorkActivityLog rows for paginated records in 1 query (no N+1)
+        # Bulk-fetch WorkActivityLog & approved LateArrivalRequest rows for paginated records (no N+1)
         activities_by_key = {}
         approved_ot_today_by_emp = {}
+        approved_late_by_key = {}
         if paginated_qs:
             emp_ids = {att.employee_id for att in paginated_qs}
             dates = [att.date for att in paginated_qs if att.date is not None]
@@ -836,6 +857,14 @@ class AttendanceListAPIView(APIView):
                 for act in act_qs:
                     key = (act.employee_id, str(act.date))
                     activities_by_key.setdefault(key, []).append(act)
+                for late_req in LateArrivalRequest.objects.filter(
+                    organization=org,
+                    employee_id__in=emp_ids,
+                    requested_date__gte=min_d,
+                    requested_date__lte=max_d,
+                    status='approved',
+                ):
+                    approved_late_by_key[(late_req.employee_id, str(late_req.requested_date))] = late_req.expected_arrival_time
                 if org_settings and getattr(org_settings, 'require_overtime_approval', True):
                     for ot_req in OvertimeRequest.objects.filter(
                         organization=org,
@@ -870,6 +899,7 @@ class AttendanceListAPIView(APIView):
                 max_daily_break_minutes=max_daily_break,
             )
 
+            approved_late_time = approved_late_by_key.get((att.employee_id, str(att.date)))
             day_overtime_minutes = max((int(c.overtime_minutes or 0) for c in checkins_sorted), default=0)
             if (
                 timing['is_active_today']
@@ -885,6 +915,7 @@ class AttendanceListAPIView(APIView):
                     total_worked_seconds=timing['live_elapsed_seconds'],
                     break_minutes=act_summary['break_minutes'],
                     org_settings=org_settings,
+                    approved_late_arrival_time=approved_late_time,
                 )
                 live_credited = _resolve_approved_overtime(
                     att.employee,
@@ -928,6 +959,8 @@ class AttendanceListAPIView(APIView):
                 'is_overtime': day_overtime_minutes > 0,
                 'overtime_label': format_overtime_label(day_overtime_minutes),
                 'is_auto_checked_out': is_auto_checked_out,
+                'is_late_approved': approved_late_time is not None,
+                'approved_late_arrival_time': str(approved_late_time) if approved_late_time else None,
                 'break_minutes': act_summary['break_minutes'],
                 'work_activity_minutes': act_summary['work_activity_minutes'],
                 'max_daily_break_minutes': max_daily_break,
@@ -1141,6 +1174,17 @@ class AdminPunctualityChampionsAPIView(APIView):
         )
         employees_with_corrections = set(correction_qs.values_list('employee_id', flat=True))
 
+        # ── Fetch approved late arrivals for the month (bulk) ───────────────
+        approved_late_map = {}
+        for lr_late in LateArrivalRequest.objects.filter(
+            organization=org,
+            status='approved',
+            requested_date__gte=start_date,
+            requested_date__lte=end_date,
+        ):
+            ld = lr_late.requested_date
+            approved_late_map[(lr_late.employee_id, ld.year, ld.month, ld.day)] = lr_late.expected_arrival_time
+
         # ── Evaluate each employee ──────────────────────────────────────────
         champions = []
         for emp in employees:
@@ -1171,13 +1215,16 @@ class AdminPunctualityChampionsAPIView(APIView):
 
                 attended_days += 1
 
-                # Check punctuality: first check-in must be in 10:00–10:30 AM
+                # Check punctuality: first check-in must be in 10:00–10:30 AM, OR excused by an approved LateArrivalRequest
                 first_ci = att.check_ins_outs.order_by('id').first()
                 if first_ci and first_ci.check_in:
                     h = first_ci.check_in.hour
                     m = first_ci.check_in.minute
                     total_min = h * 60 + m
-                    if ON_TIME_START <= total_min <= ON_TIME_END:
+                    excused_time = approved_late_map.get((emp.id, d.year, d.month, d.day))
+                    if (ON_TIME_START <= total_min <= ON_TIME_END) or (
+                        excused_time is not None and first_ci.check_in <= excused_time
+                    ):
                         punctual_days += 1
                     else:
                         qualified = False
@@ -1435,6 +1482,7 @@ class GenerateAttendanceReportAPIView(APIView):
             'Total Break Time (Month)',
             'Net Active Hours (Month)',
             'Total Overtime (Month)',
+            'Approved Late Arrivals',
         ])
 
         from leave_management.models import LeaveRequest
@@ -1493,6 +1541,13 @@ class GenerateAttendanceReportAPIView(APIView):
             ot_h, ot_m = divmod(total_ot_mins, 60)
             ot_str = f'{ot_h}h {ot_m}m' if ot_h > 0 else f'{ot_m}m'
 
+            approved_late_count = sum(
+                1
+                for lr in LateArrivalRequest.objects.filter(employee=employee, status='approved')
+                if getattr(lr.requested_date, 'year', None) == year
+                and getattr(lr.requested_date, 'month', None) == month
+            )
+
             writer.writerow([
                 str(employee),
                 employee.user.email,
@@ -1505,6 +1560,7 @@ class GenerateAttendanceReportAPIView(APIView):
                 brk_str,
                 f'{net_h}h {net_m}m',
                 ot_str,
+                approved_late_count,
             ])
 
         return response
@@ -1587,6 +1643,13 @@ class MyMonthlyAttendanceReportAPIView(APIView):
             else:
                 work_act_by_date[dkey] = work_act_by_date.get(dkey, 0) + mins
 
+        approved_late_dates = {
+            str(lr.requested_date)
+            for lr in LateArrivalRequest.objects.filter(employee=employee, status='approved')
+            if getattr(lr.requested_date, 'year', None) == year
+            and getattr(lr.requested_date, 'month', None) == month
+        }
+
         def _fmt_hm(total_minutes):
             h_val, m_val = divmod(max(0, int(total_minutes)), 60)
             return f'{h_val}h {m_val}m' if h_val > 0 else f'{m_val}m'
@@ -1656,6 +1719,8 @@ class MyMonthlyAttendanceReportAPIView(APIView):
                 day_status = 'Auto Checked Out'
             else:
                 day_status = 'Present'
+            if str(att.date) in approved_late_dates:
+                day_status = f'{day_status} (Late Approved)'
 
             writer.writerow([
                 str(att.date),
@@ -1938,6 +2003,9 @@ class AdminCorrectionRequestActionAPIView(APIView):
                             is_break=True,
                         )
                     )
+                    approved_late_corr = _get_approved_late_arrival_time(
+                        req_obj.employee, req_obj.requested_date
+                    )
                     raw_corr_ot = compute_overtime_minutes(
                         cout,
                         org_settings.check_out_time,
@@ -1947,6 +2015,7 @@ class AdminCorrectionRequestActionAPIView(APIView):
                         total_worked_seconds=existing_secs + new_secs,
                         break_minutes=corr_break_mins,
                         org_settings=org_settings,
+                        approved_late_arrival_time=approved_late_corr,
                     )
                     corr_ot_mins = _resolve_approved_overtime(
                         req_obj.employee,
@@ -2540,6 +2609,212 @@ class AdminOvertimeRequestActionAPIView(APIView):
             context={'org_settings_map': {req_obj.organization_id: org_settings} if org_settings else {}},
         )
         return Response(out.data, status=status.HTTP_200_OK)
+
+
+# ─── Late Arrival Request Workflow ───────────────────────────────────────────
+
+
+class LateArrivalRequestListCreateAPIView(APIView):
+    """
+    GET  /api/attendance/late-arrival-requests/
+      - Admin: lists organization's late arrival requests (optional ?status=pending|approved|rejected)
+      - Employee: lists own late arrival requests
+    POST /api/attendance/late-arrival-requests/
+      - Employee submits advance notice (today/upcoming) or recent excuse (up to 3 days back).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _get_admin_org(self, user):
+        if user.organization.exists():
+            return user.organization.first()
+        if getattr(user, 'is_superuser', False) or getattr(user, 'is_hr', False):
+            from organization.models import Organization
+            return Organization.objects.first()
+        return None
+
+    def get(self, request):
+        user = request.user
+        is_admin = user.organization.exists() or getattr(user, 'is_superuser', False)
+        if is_admin:
+            org = self._get_admin_org(user)
+            qs = LateArrivalRequest.objects.select_related(
+                'employee__user', 'reviewed_by', 'organization'
+            )
+            if org:
+                qs = qs.filter(organization=org)
+            status_filter = request.query_params.get('status')
+            if status_filter in ('pending', 'approved', 'rejected'):
+                qs = qs.filter(status=status_filter)
+            org_ids = {obj.organization_id for obj in qs}
+            org_settings_map = {
+                s.organization_id: s
+                for s in OrganizationSettings.objects.filter(organization_id__in=org_ids)
+            }
+            serializer = LateArrivalRequestSerializer(
+                qs, many=True, context={'org_settings_map': org_settings_map}
+            )
+            return Response(serializer.data)
+
+        employee = getattr(user, 'employee', None)
+        if not employee:
+            return Response([])
+        qs = LateArrivalRequest.objects.filter(employee=employee).select_related(
+            'employee__user', 'reviewed_by', 'organization'
+        )
+        org_settings_map = {}
+        if employee.organization_id:
+            os_obj = OrganizationSettings.objects.filter(organization_id=employee.organization_id).first()
+            if os_obj:
+                org_settings_map[employee.organization_id] = os_obj
+        serializer = LateArrivalRequestSerializer(
+            qs, many=True, context={'org_settings_map': org_settings_map}
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        if is_admin_user(request.user):
+            return Response(
+                {'error': 'Late arrival requests are reserved for employee staff members only.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        employee = getattr(request.user, 'employee', None)
+        if not employee or not employee.organization:
+            return Response(
+                {'error': 'No employee profile linked to this account.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        org = employee.organization
+        org_settings = OrganizationSettings.objects.filter(organization=org).first()
+        serializer = LateArrivalRequestSerializer(
+            data=request.data,
+            context={'org_settings_map': {org.id: org_settings} if org_settings else {}},
+        )
+        serializer.is_valid(raise_exception=True)
+        req_date = serializer.validated_data['requested_date']
+
+        # Max 1 active (pending or approved) request per employee per date
+        existing_active = LateArrivalRequest.objects.filter(
+            employee=employee,
+            requested_date=req_date,
+            status__in=['pending', 'approved'],
+        ).first()
+        if existing_active:
+            return Response(
+                {
+                    'error': (
+                        f'You already have a {existing_active.status} late arrival request '
+                        f'for {req_date}.'
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        req_obj = serializer.save(organization=org, employee=employee)
+
+        # Notify Org Admins
+        try:
+            from notification.fcm import notify_user
+            emp_name = (
+                (employee.user.full_name or '').strip()
+                if employee.user
+                else f'Employee #{employee.id}'
+            ) or employee.user.email
+            exp_label = format_time_12h(req_obj.expected_arrival_time)
+            for admin_user in org.admin_users.all():
+                notify_user(
+                    user=admin_user,
+                    notification_type='attendance',
+                    title='New Late Arrival Request',
+                    body=f'{emp_name} requested late arrival ({exp_label}) for {req_date}.',
+                    reference_id=req_obj.id,
+                )
+        except Exception:
+            pass
+
+        out = LateArrivalRequestSerializer(
+            req_obj,
+            context={'org_settings_map': {org.id: org_settings} if org_settings else {}},
+        )
+        return Response(out.data, status=status.HTTP_201_CREATED)
+
+
+class AdminLateArrivalRequestActionAPIView(APIView):
+    """
+    PATCH /api/attendance/late-arrival-requests/<pk>/action/
+    Body: { "status": "approved" | "rejected", "admin_note": "..." }
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        user = request.user
+        is_admin = user.organization.exists() or getattr(user, 'is_superuser', False)
+        if not is_admin:
+            return Response(
+                {'error': 'Only admins can review late arrival requests.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            req_obj = LateArrivalRequest.objects.select_related(
+                'employee__user', 'organization'
+            ).get(pk=pk)
+        except LateArrivalRequest.DoesNotExist:
+            return Response({'error': 'Late arrival request not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.organization.exists() and not user.organization.filter(id=req_obj.organization_id).exists():
+            return Response(
+                {'error': 'You do not have permission to review this late arrival request.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if req_obj.status != 'pending':
+            return Response(
+                {'error': f'This late arrival request has already been {req_obj.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        action = (request.data.get('status') or '').strip().lower()
+        if action not in ('approved', 'rejected'):
+            return Response(
+                {'error': 'Invalid status. Must be "approved" or "rejected".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        admin_note = (request.data.get('admin_note') or '').strip()
+        req_obj.status = action
+        req_obj.admin_note = admin_note
+        req_obj.reviewed_by = user
+        req_obj.save()
+
+        # Notify employee
+        try:
+            from notification.fcm import notify_user
+            exp_label = format_time_12h(req_obj.expected_arrival_time)
+            if action == 'approved':
+                body = f'Your late arrival request ({exp_label}) for {req_obj.requested_date} was approved.'
+            else:
+                body = f'Your late arrival request for {req_obj.requested_date} was rejected.'
+                if admin_note:
+                    body += f' Note: {admin_note}'
+            notify_user(
+                user=req_obj.employee.user,
+                notification_type='attendance',
+                title='Late Arrival Request Updated',
+                body=body,
+                reference_id=req_obj.id,
+            )
+        except Exception:
+            pass
+
+        org_settings = OrganizationSettings.objects.filter(organization=req_obj.organization).first()
+        out = LateArrivalRequestSerializer(
+            req_obj,
+            context={'org_settings_map': {req_obj.organization_id: org_settings} if org_settings else {}},
+        )
+        return Response(out.data, status=status.HTTP_200_OK)
+
 
 
 

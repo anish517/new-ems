@@ -660,6 +660,52 @@ class OvertimeRequest(SoftDeleteModel):
         return f"OT Request by {self.employee} for {self.requested_date} ({self.requested_minutes}m, {self.status})"
 
 
+class LateArrivalRequest(SoftDeleteModel):
+    """
+    Allows an employee to request advance notice (today/upcoming) or recent excuse
+    (up to 3 days back) for arriving late. When Admin approves:
+      - Shows a 'Late Approved' badge on Daily Attendance Logs & CSV exports
+      - Excuses the late check-in in Admin Punctuality views
+      - Extends that day's Strict Overtime check-in grace up to expected_arrival_time
+        (employee still must work full shift hours & stay past checkout grace for OT).
+    """
+    STATUS_CHOICES = (
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    )
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name='late_arrival_requests'
+    )
+    employee = models.ForeignKey(
+        Employee, on_delete=models.CASCADE, related_name='late_arrival_requests'
+    )
+    requested_date = NepaliDateField()
+    expected_arrival_time = models.TimeField()
+    reason = models.TextField()
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    admin_note = models.TextField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        'authentication.Account',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_late_arrivals',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['organization', 'status', 'requested_date']),
+            models.Index(fields=['employee', 'requested_date']),
+        ]
+
+    def __str__(self):
+        return f"Late Arrival by {self.employee} on {self.requested_date} ({self.expected_arrival_time}, {self.status})"
+
+
 class WorkActivityLog(models.Model):
     """
     Independent daily Break & Work Activity log (Lunch, Tea/Coffee, Personal, Other,
