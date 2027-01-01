@@ -1,0 +1,81 @@
+default_platform(:android)
+
+platform :android do
+  PACKAGE_NAME = "omwaytechnologies.com"
+  AAB_PATH = File.expand_path("../../build/app/outputs/bundle/release/app-release.aab", __dir__)
+  PUBSPEC_PATH = File.expand_path("../../pubspec.yaml", __dir__)
+  NEXT_CODE_FILE = File.expand_path("../.next_version_code", __dir__)
+
+  desc "Resolve next available Play Console versionCode (max across all tracks + 1)"
+  lane :next_version_code do
+    tracks = %w[internal alpha beta production]
+    codes = []
+
+    tracks.each do |track|
+      begin
+        track_codes = google_play_track_version_codes(
+          package_name: PACKAGE_NAME,
+          track: track,
+          json_key_data: ENV["PLAY_STORE_JSON_KEY"]
+        )
+        codes.concat(track_codes) if track_codes
+      rescue => e
+        UI.message("Track '#{track}' skipped: #{e.message}")
+      end
+    end
+
+    pubspec = File.read(PUBSPEC_PATH)
+    local_code = pubspec[/^version:\s*[^+\s]+\+(\d+)/, 1].to_i
+    next_code = ([local_code] + codes).max + 1
+
+    File.write(NEXT_CODE_FILE, next_code.to_s)
+    UI.success("Resolved next Android versionCode: #{next_code} (local floor: #{local_code}, Play tracks: #{codes.inspect})")
+  end
+
+  desc "Upload signed AAB to Google Play Internal Testing (completed)"
+  lane :internal do
+    upload_to_play_store(
+      package_name: PACKAGE_NAME,
+      track: "internal",
+      release_status: "completed",
+      aab: AAB_PATH,
+      json_key_data: ENV["PLAY_STORE_JSON_KEY"],
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: false
+    )
+  end
+
+  desc "Promote verified Internal Testing release to Production (draft)"
+  lane :promote_to_production do
+    upload_to_play_store(
+      package_name: PACKAGE_NAME,
+      track: "internal",
+      track_promote_to: "production",
+      track_promote_release_status: "draft",
+      json_key_data: ENV["PLAY_STORE_JSON_KEY"],
+      skip_upload_aab: true,
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: false
+    )
+  end
+
+  desc "Upload fresh signed AAB directly to Google Play Production (draft)"
+  lane :production do
+    upload_to_play_store(
+      package_name: PACKAGE_NAME,
+      track: "production",
+      release_status: "draft",
+      aab: AAB_PATH,
+      json_key_data: ENV["PLAY_STORE_JSON_KEY"],
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: false
+    )
+  end
+end

@@ -1,7 +1,6 @@
 # MR -> test:backend. Push to master -> test:backend, then deploy:production.
-# Runner "omwayinternal" is the production box (shell executor, tag omway-internal).
-# The Flutter client is not built here (not enough RAM on the runner); see
-# deploy/omway-internal/5-deploy-frontend.sh.
+# Manual Android Play Store releases (master or v*.*.* tags) -> Fastlane on omway-internal
+# (requires one-time setup via deploy/omway-internal/setup-android-ci.sh; see docs/ANDROID_FASTLANE_GITLAB_CICD.md).
 
 stages:
   - test
@@ -11,6 +10,7 @@ workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
     - when: never
 
 default:
@@ -20,6 +20,9 @@ default:
 
 test:backend:
   stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "master"
   variables:
     PIP_DISABLE_PIP_VERSION_CHECK: "1"
   cache:
@@ -56,3 +59,151 @@ deploy:production:
     - sudo /srv/ems/deploy/ci-deploy.sh "$CI_PROJECT_DIR" "$CI_COMMIT_SHA"
     - 'curl -sS --fail -o /dev/null -w "public /app/         -> HTTP %{http_code}\n" https://ems.omwaytechnologies.com/app/'
     - 'code=$(curl -sS -o /dev/null -w "%{http_code}" https://ems.omwaytechnologies.com/api/auth/me/); echo "public /api/auth/me/ -> HTTP $code"; [ "$code" = "401" ]'
+
+# ─── Android Play Store CI/CD (Fastlane on omway-internal) ───────────────────
+
+.android_fastlane_common:
+  stage: deploy
+  tags:
+    - omway-internal
+  resource_group: android-build
+  interruptible: false
+  cache:
+    key:
+      files:
+        - frontend/android/Gemfile
+    paths:
+      - frontend/android/vendor/bundle
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master"
+      when: manual
+      allow_failure: true
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+      when: manual
+      allow_failure: true
+
+.android_release_build_base:
+  extends: .android_fastlane_common
+  variables:
+    JAVA_HOME: "/usr/lib/jvm/java-17-openjdk-amd64"
+    ANDROID_SDK_ROOT: "/opt/android-sdk"
+    FLUTTER_ROOT: "/opt/flutter"
+    GRADLE_USER_HOME: "$CI_PROJECT_DIR/.ci-gradle"
+  before_script:
+    - export PATH="$FLUTTER_ROOT/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+    # Verify toolchain installed via deploy/omway-internal/setup-android-ci.sh
+    - |
+      for cmd in java flutter ruby bundle; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+          echo "ERROR: '$cmd' not found on omway-internal. Run: sudo bash deploy/omway-internal/setup-android-ci.sh" >&2
+          exit 1
+        fi
+      done
+    # Verify required CI/CD secret variables (reminder: protect tag pattern v* for tag pipelines!)
+    - |
+      for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD ANDROID_KEY_ALIAS GOOGLE_SERVICES_JSON_BASE64 PLAY_STORE_JSON_KEY; do
+        eval "val=\${$var:-}"
+        if [ -z "$val" ]; then
+          echo "ERROR: Missing CI/CD variable '$var'. Check Settings -> CI/CD -> Variables (and Protected Tags for v*)." >&2
+          exit 1
+        fi
+      done
+    # Pre-flight disk safety guard (minimum 6 GB free to protect live PostgreSQL)
+    - |
+      FREE_KB=$(df -Pk "$CI_PROJECT_DIR" | awk 'NR==2 {print $4}')
+      FREE_GB=$((FREE_KB / 1024 / 1024))
+      echo "Free disk space on omway-internal: ${FREE_GB} GB"
+      if [ "$FREE_GB" -lt 6 ]; then
+        echo "ABORTING: Less than 6 GB free disk on omway-internal — protecting production." >&2
+        exit 1
+      fi
+    # Cap Gradle RAM & disable background daemon (overrides local -Xmx8G in gradle.properties)
+    - mkdir -p "$GRADLE_USER_HOME"
+    - |
+      cat <<EOF > "$GRADLE_USER_HOME/gradle.properties"
+      org.gradle.jvmargs=-Xmx2G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m
+      org.gradle.daemon=false
+      org.gradle.workers.max=2
+      EOF
+    # Decode ephemeral signing & Firebase secrets (shredded in after_script)
+    - printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > frontend/android/app/upload-keystore.jks
+    - printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > frontend/android/app/google-services.json
+    - |
+      cat <<EOF > frontend/android/key.properties
+      storePassword=$ANDROID_KEYSTORE_PASSWORD
+      keyPassword=$ANDROID_KEY_PASSWORD
+      keyAlias=$ANDROID_KEY_ALIAS
+      storeFile=upload-keystore.jks
+      EOF
+    - chmod 600 frontend/android/app/upload-keystore.jks frontend/android/key.properties
+  after_script:
+    - rm -f frontend/android/app/upload-keystore.jks
+    - rm -f frontend/android/key.properties
+    - rm -f frontend/android/app/google-services.json
+    - rm -f frontend/android/.next_version_code
+    - rm -rf frontend/build/app "$CI_PROJECT_DIR/.ci-gradle"
+
+release:android:internal:
+  extends: .android_release_build_base
+  script:
+    - cd frontend/android
+    - bundle config set --local path 'vendor/bundle'
+    - bundle install --quiet
+    - bundle exec fastlane next_version_code
+    - BUILD_NUM=$(cat .next_version_code)
+    - |
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        BUILD_NAME="${CI_COMMIT_TAG#v}"
+      else
+        BUILD_NAME=$(awk '/^version:/{split($2,a,"+"); print a[1]}' ../pubspec.yaml)
+      fi
+      echo "Building Android AAB v${BUILD_NAME}+${BUILD_NUM} for Play Internal Testing..."
+    - cd ..
+    - nice -n 10 flutter pub get
+    - nice -n 10 flutter build appbundle --release
+        --dart-define=API_BASE_URL=https://ems.omwaytechnologies.com
+        --build-name="$BUILD_NAME"
+        --build-number="$BUILD_NUM"
+    - cd android
+    - bundle exec fastlane internal
+
+promote:android:production:
+  extends: .android_fastlane_common
+  script:
+    - |
+      if ! command -v bundle >/dev/null 2>&1; then
+        echo "ERROR: 'bundle' not found on omway-internal. Run: sudo bash deploy/omway-internal/setup-android-ci.sh" >&2
+        exit 1
+      fi
+      if [ -z "${PLAY_STORE_JSON_KEY:-}" ]; then
+        echo "ERROR: Missing CI/CD variable 'PLAY_STORE_JSON_KEY'. Check Settings -> CI/CD -> Variables (and Protected Tags for v*)." >&2
+        exit 1
+      fi
+    - cd frontend/android
+    - bundle config set --local path 'vendor/bundle'
+    - bundle install --quiet
+    - bundle exec fastlane promote_to_production
+
+release:android:production:
+  extends: .android_release_build_base
+  script:
+    - cd frontend/android
+    - bundle config set --local path 'vendor/bundle'
+    - bundle install --quiet
+    - bundle exec fastlane next_version_code
+    - BUILD_NUM=$(cat .next_version_code)
+    - |
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        BUILD_NAME="${CI_COMMIT_TAG#v}"
+      else
+        BUILD_NAME=$(awk '/^version:/{split($2,a,"+"); print a[1]}' ../pubspec.yaml)
+      fi
+      echo "Building Android AAB v${BUILD_NAME}+${BUILD_NUM} for Play Production (draft)..."
+    - cd ..
+    - nice -n 10 flutter pub get
+    - nice -n 10 flutter build appbundle --release
+        --dart-define=API_BASE_URL=https://ems.omwaytechnologies.com
+        --build-name="$BUILD_NAME"
+        --build-number="$BUILD_NUM"
+    - cd android
+    - bundle exec fastlane production

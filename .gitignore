@@ -4,9 +4,17 @@
 # ─── Secrets ──────────────────────────────────────────────────────────────────
 backend/firebase-service-account.json
 frontend/android/app/google-services.json
+frontend/android/key.properties
+frontend/android/app/*.jks
+frontend/android/app/*.keystore
 frontend/ios/Runner/GoogleService-Info.plist
 backend/.env
 .env
+
+# ─── Android CI / Fastlane ephemeral directories ──────────────────────────────
+.ci-gradle/
+frontend/android/vendor/
+frontend/android/.next_version_code
 
 # ─── One-off scripts ──────────────────────────────────────────────────────────
 backend/update_views.py
