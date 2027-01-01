@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,15 +13,29 @@ import '../../auth/providers/auth_provider.dart';
 import '../../notifications/providers/notification_provider.dart';
 import '../../../core/providers/date_provider.dart';
 import '../../../core/providers/settings_provider.dart';
+import 'employee_mobile_dashboard.dart';
 
-class EmployeeDashboard extends ConsumerStatefulWidget {
+class EmployeeDashboard extends StatelessWidget {
   const EmployeeDashboard({super.key});
 
   @override
-  ConsumerState<EmployeeDashboard> createState() => _EmployeeDashboardState();
+  Widget build(BuildContext context) {
+    if (kIsWeb) {
+      return const _WebEmployeeDashboard();
+    }
+    return const EmployeeMobileDashboard();
+  }
 }
 
-class _EmployeeDashboardState extends ConsumerState<EmployeeDashboard> {
+class _WebEmployeeDashboard extends ConsumerStatefulWidget {
+  const _WebEmployeeDashboard();
+
+  @override
+  ConsumerState<_WebEmployeeDashboard> createState() =>
+      _WebEmployeeDashboardState();
+}
+
+class _WebEmployeeDashboardState extends ConsumerState<_WebEmployeeDashboard> {
   Map<String, dynamic>? _attendanceData;
   Map<String, dynamic>? _todayStatus;
   String _remoteStatus = 'inactive';
