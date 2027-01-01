@@ -517,4 +517,162 @@ class LeaveManagementTests(TestCase):
         self.assertIn(res_span.data['id'], ids)
 
 
+class LeaveEmailNotificationTests(TestCase):
+    def setUp(self):
+        from django.core import mail
+        mail.outbox.clear()
+
+        self.org = Organization.objects.create(name="OmWay Tech")
+        self.dept = Department.objects.create(organization=self.org, department_name="Engineering")
+        self.post = Post.objects.create(department=self.dept, title="Developer")
+
+        self.admin_user = Account.objects.create(
+            email="admin@omwaytech.com",
+            first_name="Admin",
+            last_name="Boss",
+            is_superuser=True,
+            is_staff=True,
+        )
+        self.hr_user = Account.objects.create(
+            email="hr@omwaytech.com",
+            first_name="HR",
+            last_name="Lead",
+            is_hr=True,
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="emp.official@omwaytech.com",
+            first_name="Anish",
+            last_name="Tiwari",
+        )
+        self.emp_user.date_joined = nepali_date(2080, 1, 1).to_datetime_date()
+        self.emp_user.save()
+        self.emp = Employee.objects.create(
+            user=self.emp_user,
+            post=self.post,
+            employee_type='full_time',
+            is_in_provision=False,
+            official_email="emp.official@omwaytech.com",
+            personal_email="emp.personal@gmail.com",
+        )
+
+        ensure_default_leave_types_and_settings(self.org)
+        self.casual_type = LeaveType.objects.get(organization=self.org, is_casual_leave=True)
+        self.sick_type = LeaveType.objects.get(organization=self.org, is_sick_leave=True)
+        self.client = APIClient()
+
+    def test_apply_initial_approve_final_approve_and_dedupe_emails(self):
+        from django.core import mail
+
+        # 1. Employee applies for leave -> employee (both emails) + admins/HR get emailed
+        self.client.force_authenticate(user=self.emp_user)
+        res = self.client.post('/api/leave-tracker/leave-requests/', {
+            'subject': 'Family Function',
+            'reason_for_leave': 'Attending sister wedding',
+            'from_date': '2083-05-02',
+            'till_date': '2083-05-02',
+            'is_paid': 'false',
+            'type': str(self.sick_type.id),
+        })
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        leave_id = res.data['id']
+
+        self.assertEqual(len(mail.outbox), 2)
+        emp_mail = next(m for m in mail.outbox if 'emp.personal@gmail.com' in m.to)
+        admin_mail = next(m for m in mail.outbox if 'admin@omwaytech.com' in m.to)
+
+        self.assertEqual(emp_mail.subject, 'Your leave request has been submitted')
+        self.assertEqual(set(emp_mail.to), {'emp.official@omwaytech.com', 'emp.personal@gmail.com'})
+        self.assertIn('Family Function', emp_mail.body)
+
+        self.assertIn('New Leave Request from Anish Tiwari', admin_mail.subject)
+        self.assertIn('admin@omwaytech.com', admin_mail.to)
+        self.assertIn('hr@omwaytech.com', admin_mail.to)
+        self.assertNotIn('emp.personal@gmail.com', admin_mail.to)
+
+        # 2. Admin initial-approves sick leave -> employee gets initial approval email
+        mail.outbox.clear()
+        self.client.force_authenticate(user=self.admin_user)
+        res_init = self.client.patch(
+            f'/api/leave-tracker/update/{leave_id}/',
+            {'action': 'initial_approve'},
+            format='json',
+        )
+        self.assertEqual(res_init.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].subject, 'Your leave request received initial approval')
+        self.assertEqual(set(mail.outbox[0].to), {'emp.official@omwaytech.com', 'emp.personal@gmail.com'})
+
+        # Re-sending initial_approve must NOT send duplicate email
+        self.client.patch(
+            f'/api/leave-tracker/update/{leave_id}/',
+            {'action': 'initial_approve'},
+            format='json',
+        )
+        self.assertEqual(len(mail.outbox), 1)
+
+        # 3. Admin final-approves -> employee gets approval email on both personal & official
+        mail.outbox.clear()
+        res_app = self.client.patch(
+            f'/api/leave-tracker/update/{leave_id}/',
+            {'action': 'final_approve'},
+            format='json',
+        )
+        self.assertEqual(res_app.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].subject, 'Your leave request has been approved')
+        self.assertEqual(set(mail.outbox[0].to), {'emp.official@omwaytech.com', 'emp.personal@gmail.com'})
+        self.assertIn('Approved', mail.outbox[0].body)
+
+        # Re-approving must NOT duplicate email
+        self.client.patch(
+            f'/api/leave-tracker/update/{leave_id}/',
+            {'action': 'final_approve'},
+            format='json',
+        )
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_rejection_sends_reason_to_both_emails_and_smtp_error_never_breaks_api(self):
+        from django.core import mail
+        from unittest.mock import patch
+
+        self.client.force_authenticate(user=self.emp_user)
+        res = self.client.post('/api/leave-tracker/leave-requests/', {
+            'subject': 'Urgent Trip',
+            'from_date': '2083-05-04',
+            'till_date': '2083-05-04',
+            'is_paid': 'false',
+            'type': str(self.casual_type.id),
+        })
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        leave_id = res.data['id']
+
+        mail.outbox.clear()
+        self.client.force_authenticate(user=self.admin_user)
+        res_rej = self.client.patch(
+            f'/api/leave-tracker/update/{leave_id}/',
+            {'action': 'reject', 'rejection_reason': 'Release deadline overlap'},
+            format='json',
+        )
+        self.assertEqual(res_rej.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].subject, 'Your leave request has been declined')
+        self.assertEqual(set(mail.outbox[0].to), {'emp.official@omwaytech.com', 'emp.personal@gmail.com'})
+        self.assertIn('Release deadline overlap', mail.outbox[0].body)
+
+        # Even if SMTP raises an exception, applying for leave still succeeds (HTTP 201)
+        self.client.force_authenticate(user=self.emp_user)
+        with patch('leave_management.utils.EmailMultiAlternatives.send', side_effect=RuntimeError('SMTP down')):
+            res_ok = self.client.post('/api/leave-tracker/leave-requests/', {
+                'subject': 'Resilient Leave',
+                'from_date': '2083-05-07',
+                'till_date': '2083-05-07',
+                'is_paid': 'false',
+                'type': str(self.casual_type.id),
+            })
+            self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+
+
+
 

@@ -14,6 +14,10 @@ from leave_management.models import LeaveBalance, LeaveRequest, LeaveType, Leave
 from leave_management.utils import (
     ensure_default_leave_types_and_settings,
     get_employee_leave_breakdown,
+    send_leave_email,
+    send_leave_initial_approval_email,
+    send_leave_approval_email,
+    send_leave_declined_email,
 )
 from .serializers import (
     EmployeeLeaveBalanceSerializer,
@@ -202,12 +206,22 @@ class UpdateLeaveRequestApiView(generics.RetrieveUpdateDestroyAPIView):
                 if instance.organization_id and admin_org_ids and instance.organization_id not in admin_org_ids:
                     return Response({'error': 'This leave request belongs to another organization.'}, status=status.HTTP_403_FORBIDDEN)
 
+        was_initial = bool(instance.is_initial_approved)
+        was_approved = bool(instance.is_approved)
+        was_rejected = bool(instance.is_reviewed and not instance.is_approved)
+
         # 1. Initial Approval (for Sick Leave 2-tier approval)
         if action == 'initial_approve' or is_initial_approved is True:
             instance.is_initial_approved = True
             instance.initial_approved_by = request.user
             instance.initial_approved_at = timezone.now()
             instance.save(update_fields=['is_initial_approved', 'initial_approved_by', 'initial_approved_at'])
+            if not was_initial and instance.employee:
+                send_leave_initial_approval_email(
+                    instance.employee,
+                    instance,
+                    approved_by=request.user,
+                )
             return Response(LeaveRequestSerializer(instance, context={'request': request}).data, status=status.HTTP_200_OK)
 
         # 2. Final Approval
@@ -220,6 +234,12 @@ class UpdateLeaveRequestApiView(generics.RetrieveUpdateDestroyAPIView):
                 instance.initial_approved_at = timezone.now()
             instance.rejection_reason = None
             instance.save(update_fields=['is_approved', 'is_reviewed', 'is_initial_approved', 'initial_approved_by', 'initial_approved_at', 'rejection_reason'])
+            if not was_approved and instance.employee:
+                send_leave_approval_email(
+                    instance.employee,
+                    instance,
+                    approved_by=request.user,
+                )
             return Response(LeaveRequestSerializer(instance, context={'request': request}).data, status=status.HTTP_200_OK)
 
         # 3. Rejection
@@ -231,6 +251,12 @@ class UpdateLeaveRequestApiView(generics.RetrieveUpdateDestroyAPIView):
             instance.is_reviewed = True
             instance.rejection_reason = reason_str
             instance.save(update_fields=['is_approved', 'is_reviewed', 'rejection_reason'])
+            if not was_rejected and instance.employee:
+                send_leave_declined_email(
+                    instance.employee,
+                    instance,
+                    rejection_reason=reason_str,
+                )
             return Response(LeaveRequestSerializer(instance, context={'request': request}).data, status=status.HTTP_200_OK)
         # 4. Upload / Update Supporting Document
         if 'document' in request.FILES:
@@ -614,7 +640,7 @@ class LeaveRequestListCreateAPIView(generics.ListCreateAPIView):
 
         doc_file = self.request.FILES.get('document') or serializer.validated_data.get('document')
 
-        serializer.save(
+        leave_req = serializer.save(
             employee=employee,
             organization=org,
             type=leave_type,
@@ -627,6 +653,7 @@ class LeaveRequestListCreateAPIView(generics.ListCreateAPIView):
             is_reviewed=False,
             is_initial_approved=False,
         )
+        send_leave_email(employee, leave_req)
 
 
 class LeaveBalanceDetailAPIView(generics.RetrieveUpdateAPIView):

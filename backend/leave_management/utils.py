@@ -1,4 +1,7 @@
+import logging
+import threading
 import nepali_datetime
+from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
@@ -8,82 +11,313 @@ from django.db.models.query import QuerySet
 from organization.models import Employee, Organization
 from .models import LeaveRequest, LeaveBalance
 
+logger = logging.getLogger(__name__)
 
-def send_leave_email(employee: Employee, leave_request: LeaveRequest):
-    from_email = 'noreply@meroadvice.com'
-    recepient_list = [employee.user.email]
 
+def _dedupe_emails(raw_emails, exclude=None):
+    """Normalize, validate, and deduplicate email addresses preserving order."""
+    excluded = {e.strip().lower() for e in (exclude or []) if e and isinstance(e, str)}
+    seen = set()
+    result = []
+    for raw in raw_emails:
+        if not raw or not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        lower = cleaned.lower()
+        if '@' not in cleaned or lower in seen or lower in excluded:
+            continue
+        seen.add(lower)
+        result.append(cleaned)
+    return result
+
+
+def get_employee_notification_emails(employee: Employee) -> list[str]:
+    """Return deduplicated official, personal, and account emails for an employee."""
+    if not employee:
+        return []
+    candidates = [
+        getattr(employee, 'official_email', None),
+        getattr(employee, 'personal_email', None),
+        getattr(getattr(employee, 'user', None), 'email', None),
+    ]
+    return _dedupe_emails(candidates)
+
+
+def get_org_leave_admin_emails(organization: Organization, exclude_emails=None) -> list[str]:
+    """Return deduplicated emails for org admins, HR users, and superusers."""
+    from authentication.models import Account
+
+    candidates = []
+    if organization:
+        for admin_user in organization.admin_users.filter(is_active=True):
+            candidates.append(admin_user.email)
+            admin_emp = getattr(admin_user, 'employee', None)
+            if admin_emp:
+                candidates.append(getattr(admin_emp, 'official_email', None))
+
+    hr_and_super = Account.objects.filter(is_active=True).filter(
+        is_superuser=True
+    ) | Account.objects.filter(is_active=True, is_hr=True)
+    for acc in hr_and_super.distinct():
+        emp = getattr(acc, 'employee', None)
+        emp_org = getattr(emp, 'organization', None) if emp else None
+        if organization and emp_org and emp_org.id != organization.id and not acc.is_superuser:
+            continue
+        candidates.append(acc.email)
+        if emp:
+            candidates.append(getattr(emp, 'official_email', None))
+
+    return _dedupe_emails(candidates, exclude=exclude_emails)
+
+
+def _leave_portal_url(redirect_link: str = '') -> str:
+    if redirect_link:
+        return redirect_link
+    base = (getattr(settings, 'FRONTEND_URL', '') or '').strip()
+    if not base:
+        return ''
+    if base.endswith('/'):
+        return f'{base}#/leave'
+    return f'{base}/#/leave'
+
+
+def _build_leave_email_context(
+    employee: Employee,
+    leave_request: LeaveRequest,
+    *,
+    recipient_name: str,
+    subject: str,
+    heading: str,
+    intro_text: str,
+    status_label: str,
+    accent_color: str,
+    redirect_link: str = '',
+    rejection_reason: str | None = None,
+    approved_by=None,
+    include_employee_name: bool = False,
+) -> dict:
+    org = getattr(leave_request, 'organization', None) or getattr(employee, 'organization', None)
+    company_name = getattr(org, 'name', None) or str(org) if org else 'OmWay EMS'
+    leave_type_name = getattr(getattr(leave_request, 'type', None), 'name', None) or 'Leave'
+    paid_label = 'Paid' if getattr(leave_request, 'is_paid', True) else 'Unpaid'
+    no_days = getattr(leave_request, 'no_days', None)
+    if no_days is None:
+        no_days = getattr(leave_request, 'no_of_days', 1)
+    if getattr(leave_request, 'is_half_day', False):
+        period = getattr(leave_request, 'half_day_period', None) or 'Half Day'
+        duration_label = f'0.5 day ({period})'
+    else:
+        day_word = 'day' if float(no_days) == 1.0 else 'days'
+        duration_label = f'{no_days:g} {day_word}' if isinstance(no_days, (int, float)) else f'{no_days} {day_word}'
+
+    emp_full_name = ''
+    if employee:
+        emp_user = getattr(employee, 'user', None)
+        emp_full_name = getattr(emp_user, 'full_name', None) or str(employee)
+
+    approved_by_name = ''
+    if approved_by:
+        approved_by_name = getattr(approved_by, 'full_name', None) or getattr(approved_by, 'email', '')
+
+    return {
+        'company_name': company_name,
+        'receipent_name': recipient_name,
+        'subject': subject,
+        'heading': heading,
+        'intro_text': intro_text,
+        'status_label': status_label,
+        'accent_color': accent_color,
+        'leave_request': leave_request,
+        'leave_subject': getattr(leave_request, 'subject', '') or '',
+        'leave_type_name': leave_type_name,
+        'paid_label': paid_label,
+        'duration_label': duration_label,
+        'leave_reason': getattr(leave_request, 'reason_for_leave', '') or '',
+        'rejection_reason': rejection_reason or '',
+        'approved_by_name': approved_by_name,
+        'employee_name': emp_full_name if include_employee_name else '',
+        'redirect_link': _leave_portal_url(redirect_link),
+    }
+
+
+def _dispatch_leave_email(subject: str, context: dict, recipient_list: list[str]) -> None:
+    """Send leave email safely without ever blocking or breaking API requests."""
+    if not recipient_list:
+        return
+
+    backend = getattr(settings, 'EMAIL_BACKEND', '')
+    is_test_backend = (
+        backend == 'django.core.mail.backends.locmem.EmailBackend'
+        or getattr(settings, 'LEAVE_EMAIL_SYNC', False)
+    )
+    if (
+        not is_test_backend
+        and backend == 'django.core.mail.backends.smtp.EmailBackend'
+        and not getattr(settings, 'EMAIL_HOST_USER', '')
+    ):
+        logger.debug('Skipping leave email "%s": EMAIL_HOST_USER is not configured.', subject)
+        return
+
+    from_email = getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@ems.local')
     html_message = render_to_string(
         'email_templates/leave_request_email_template.html',
-        {
-            'company_name': employee.organization,
-            'receipent_name': employee.user.first_name,
-            'subject': 'Your leave request has been submitted',
-            'leave_request': leave_request,
-        }
+        context,
     )
-
     plain_message = strip_tags(html_message)
-    email = EmailMultiAlternatives(
-        'Your leave request has been submitted',
-        plain_message,
-        from_email,
-        recepient_list
+
+    def _send():
+        try:
+            email = EmailMultiAlternatives(
+                subject,
+                plain_message,
+                from_email,
+                recipient_list,
+            )
+            email.attach_alternative(html_message, 'text/html')
+            email.send(fail_silently=False)
+        except Exception as exc:
+            logger.warning('Failed to send leave email "%s" to %s: %s', subject, recipient_list, exc)
+
+    if is_test_backend:
+        _send()
+    else:
+        threading.Thread(target=_send, daemon=True).start()
+
+
+def send_leave_admin_notification_email(employee: Employee, leave_request: LeaveRequest, redirect_link: str = ''):
+    """Notify organization admins and HR when an employee submits a leave request."""
+    if not employee:
+        return
+    org = getattr(leave_request, 'organization', None) or getattr(employee, 'organization', None)
+    emp_emails = get_employee_notification_emails(employee)
+    admin_recipients = get_org_leave_admin_emails(org, exclude_emails=emp_emails)
+    if not admin_recipients:
+        return
+
+    emp_user = getattr(employee, 'user', None)
+    emp_name = getattr(emp_user, 'full_name', None) or str(employee)
+    subject = f'New Leave Request from {emp_name}'
+    ctx = _build_leave_email_context(
+        employee,
+        leave_request,
+        recipient_name='Admin / HR Team',
+        subject=subject,
+        heading='New Leave Request Submitted',
+        intro_text=f'{emp_name} has submitted a new leave request awaiting your review.',
+        status_label='Pending Review',
+        accent_color='#4f46e5',
+        redirect_link=redirect_link,
+        include_employee_name=True,
     )
-    email.attach_alternative(html_message, 'text/html')
-    email.send()
+    _dispatch_leave_email(subject, ctx, admin_recipients)
 
 
-def send_leave_approval_email(employee: Employee, leave_request: LeaveRequest, redirect_link: str):
-    from_email = 'noreply@meroadvice.com'
-    recepient_list = [employee.user.email]
-
-    html_message = render_to_string(
-        'email_templates/leave_request_email_template.html',
-        {
-            'company_name': employee.organization,
-            'receipent_name': employee.user.first_name,
-            'subject': 'Your leave request has been approved',
-            'leave_request': leave_request,
-            'redirect_link': redirect_link
-        }
+def send_leave_email(employee: Employee, leave_request: LeaveRequest, redirect_link: str = ''):
+    """Send submission confirmation to employee's official & personal emails, plus notify admins/HR."""
+    if not employee:
+        return
+    recipient_list = get_employee_notification_emails(employee)
+    emp_user = getattr(employee, 'user', None)
+    first_name = getattr(emp_user, 'first_name', None) or str(employee)
+    subject = 'Your leave request has been submitted'
+    ctx = _build_leave_email_context(
+        employee,
+        leave_request,
+        recipient_name=first_name,
+        subject=subject,
+        heading='Leave Request Submitted',
+        intro_text='Your leave request has been received and sent to your administrator / HR team for review.',
+        status_label='Pending Approval',
+        accent_color='#4f46e5',
+        redirect_link=redirect_link,
     )
+    _dispatch_leave_email(subject, ctx, recipient_list)
+    send_leave_admin_notification_email(employee, leave_request, redirect_link=redirect_link)
 
-    plain_message = strip_tags(html_message)
-    email = EmailMultiAlternatives(
-        'Your leave request has been submitted',
-        plain_message,
-        from_email,
-        recepient_list
+
+def send_leave_initial_approval_email(
+    employee: Employee,
+    leave_request: LeaveRequest,
+    redirect_link: str = '',
+    approved_by=None,
+):
+    """Send initial approval update (Sick Leave 2-tier flow) to employee's official & personal emails."""
+    if not employee:
+        return
+    recipient_list = get_employee_notification_emails(employee)
+    emp_user = getattr(employee, 'user', None)
+    first_name = getattr(emp_user, 'first_name', None) or str(employee)
+    subject = 'Your leave request received initial approval'
+    ctx = _build_leave_email_context(
+        employee,
+        leave_request,
+        recipient_name=first_name,
+        subject=subject,
+        heading='Leave Request Initially Approved',
+        intro_text='Your sick leave request has received initial approval and is awaiting final confirmation.',
+        status_label='Initially Approved (Awaiting Final Approval)',
+        accent_color='#d97706',
+        redirect_link=redirect_link,
+        approved_by=approved_by,
     )
-    email.attach_alternative(html_message, 'text/html')
-    email.send()
+    _dispatch_leave_email(subject, ctx, recipient_list)
 
 
-def send_leave_declined_email(employee: Employee, leave_request: LeaveRequest, redirect_link: str):
-    from_email = 'noreply@meroadvice.com'
-    recepient_list = [employee.user.email]
-
-    html_message = render_to_string(
-        'email_templates/leave_request_email_template.html',
-        {
-            'company_name': employee.organization,
-            'receipent_name': employee.user.first_name,
-            'subject': 'Your leave request has been declined',
-            'leave_request': leave_request,
-            'redirect_link': redirect_link
-        }
+def send_leave_approval_email(
+    employee: Employee,
+    leave_request: LeaveRequest,
+    redirect_link: str = '',
+    approved_by=None,
+):
+    """Send final approval confirmation to employee's official & personal emails."""
+    if not employee:
+        return
+    recipient_list = get_employee_notification_emails(employee)
+    emp_user = getattr(employee, 'user', None)
+    first_name = getattr(emp_user, 'first_name', None) or str(employee)
+    subject = 'Your leave request has been approved'
+    ctx = _build_leave_email_context(
+        employee,
+        leave_request,
+        recipient_name=first_name,
+        subject=subject,
+        heading='Leave Request Approved',
+        intro_text='Good news! Your leave request has been approved.',
+        status_label='Approved',
+        accent_color='#059669',
+        redirect_link=redirect_link,
+        approved_by=approved_by,
     )
+    _dispatch_leave_email(subject, ctx, recipient_list)
 
-    plain_message = strip_tags(html_message)
-    email = EmailMultiAlternatives(
-        'Your leave request has been submitted',
-        plain_message,
-        from_email,
-        recepient_list
+
+def send_leave_declined_email(
+    employee: Employee,
+    leave_request: LeaveRequest,
+    redirect_link: str = '',
+    rejection_reason: str | None = None,
+):
+    """Send rejection notice (with reason) to employee's official & personal emails."""
+    if not employee:
+        return
+    recipient_list = get_employee_notification_emails(employee)
+    emp_user = getattr(employee, 'user', None)
+    first_name = getattr(emp_user, 'first_name', None) or str(employee)
+    reason = rejection_reason or getattr(leave_request, 'rejection_reason', None) or ''
+    subject = 'Your leave request has been declined'
+    ctx = _build_leave_email_context(
+        employee,
+        leave_request,
+        recipient_name=first_name,
+        subject=subject,
+        heading='Leave Request Declined',
+        intro_text='Your leave request was reviewed and could not be approved at this time.',
+        status_label='Declined',
+        accent_color='#dc2626',
+        redirect_link=redirect_link,
+        rejection_reason=reason,
     )
-    email.attach_alternative(html_message, 'text/html')
-    email.send()
+    _dispatch_leave_email(subject, ctx, recipient_list)
 
 
 def get_years_till_current(start_year: int) -> list:
