@@ -8,6 +8,7 @@ from attendance.models import (
     RemoteWorkPermission,
     RemoteWorkRequest,
     AttendanceCorrectionRequest,
+    OvertimeRequest,
     WorkActivityLog,
 )
 
@@ -385,5 +386,210 @@ class AttendanceCorrectionRequestSerializer(serializers.ModelSerializer):
             import datetime as _dt
             attrs['requested_check_out'] = _dt.time(cout.hour + 12, cout.minute, cout.second)
         return attrs
+
+
+def compute_overtime_clock_summary(employee, target_date, org_settings=None):
+    """
+    Computes live/actual attendance clock & Global Overtime Policy summary for
+    (employee, target_date) so Admins reviewing an OvertimeRequest can immediately
+    compare requested minutes against actual Check-In/Out and policy eligibility.
+    """
+    from attendance.schedule_utils import compute_overtime_minutes
+    from organization.models import OrganizationSettings
+
+    if org_settings is None and employee is not None:
+        org = getattr(employee, 'organization', None)
+        if org:
+            org_settings = OrganizationSettings.objects.filter(organization=org).first()
+
+    att = Attendance.objects.filter(
+        employee=employee,
+        date=target_date,
+    ).prefetch_related('check_ins_outs').first()
+
+    if not att:
+        return {
+            'has_attendance': False,
+            'has_checked_out': False,
+            'check_in_time': None,
+            'check_out_time': None,
+            'worked_hours': 0.0,
+            'break_minutes': 0,
+            'policy_eligible_minutes': 0,
+            'policy_warning': 'No check-in recorded yet (pre-approval or absent).',
+        }
+
+    cios = sorted(list(att.check_ins_outs.all()), key=lambda c: c.id)
+    first_ci = next((c.check_in for c in cios if c.check_in), None)
+    last_co = next((c.check_out for c in reversed(cios) if c.check_out), None)
+    has_open = any(c.check_in and not c.check_out for c in cios)
+    worked_secs = att.total_working_hours[1]
+    worked_hours = round(worked_secs / 3600.0, 2)
+
+    break_mins = sum(
+        int(act.duration_minutes or 0)
+        for act in WorkActivityLog.objects.filter(
+            employee=employee,
+            date=target_date,
+            is_break=True,
+        )
+    )
+
+    policy_eligible = 0
+    warning = None
+    if not first_ci:
+        warning = 'No check-in recorded yet.'
+    elif not last_co:
+        warning = 'Currently clocked in (not checked out yet — pre-approval caps final OT on checkout).'
+    elif org_settings and org_settings.check_out_time:
+        policy_eligible = compute_overtime_minutes(
+            last_co,
+            org_settings.check_out_time,
+            org_settings.overtime_grace_minutes,
+            first_check_in=first_ci,
+            scheduled_check_in=org_settings.check_in_time,
+            total_worked_seconds=worked_secs,
+            break_minutes=break_mins,
+            org_settings=org_settings,
+        )
+        if policy_eligible == 0:
+            warning = '0m policy-eligible under Global Overtime Policy (late check-in, incomplete shift, or within grace).'
+        elif has_open:
+            warning = 'Employee still has an open session today.'
+
+    return {
+        'has_attendance': True,
+        'has_checked_out': bool(last_co and not has_open),
+        'check_in_time': str(first_ci) if first_ci else None,
+        'check_out_time': str(last_co) if last_co else None,
+        'worked_hours': worked_hours,
+        'break_minutes': break_mins,
+        'policy_eligible_minutes': int(policy_eligible),
+        'policy_warning': warning,
+    }
+
+
+class OvertimeRequestSerializer(serializers.ModelSerializer):
+    employee_name = serializers.SerializerMethodField()
+    employee_email = serializers.SerializerMethodField()
+    employee_id = serializers.IntegerField(source='employee.id', read_only=True)
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    reviewed_by_name = serializers.SerializerMethodField()
+    requested_date = serializers.CharField()
+    requested_label = serializers.SerializerMethodField()
+    approved_label = serializers.SerializerMethodField()
+    actual_eligible_label = serializers.SerializerMethodField()
+    clock_summary = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OvertimeRequest
+        fields = [
+            'id',
+            'employee_id',
+            'employee_name',
+            'employee_email',
+            'requested_date',
+            'requested_minutes',
+            'requested_label',
+            'approved_minutes',
+            'approved_label',
+            'actual_eligible_minutes',
+            'actual_eligible_label',
+            'reason',
+            'status',
+            'status_display',
+            'admin_note',
+            'reviewed_by_name',
+            'clock_summary',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = [
+            'id',
+            'employee_id',
+            'employee_name',
+            'employee_email',
+            'approved_minutes',
+            'actual_eligible_minutes',
+            'status',
+            'status_display',
+            'admin_note',
+            'reviewed_by_name',
+            'clock_summary',
+            'created_at',
+            'updated_at',
+        ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['requested_date'] = str(instance.requested_date) if instance.requested_date else None
+        return data
+
+    def get_employee_name(self, obj):
+        if obj.employee and obj.employee.user:
+            name = getattr(obj.employee.user, 'full_name', '')
+            if name and name.strip():
+                return name.strip()
+            first = obj.employee.user.first_name or ''
+            last = obj.employee.user.last_name or ''
+            full = f"{first} {last}".strip()
+            return full if full else obj.employee.user.email
+        return f"Employee #{obj.employee_id}"
+
+    def get_employee_email(self, obj):
+        if obj.employee and obj.employee.user:
+            return obj.employee.user.email
+        return ''
+
+    def get_reviewed_by_name(self, obj):
+        if obj.reviewed_by:
+            name = getattr(obj.reviewed_by, 'full_name', '')
+            if name and name.strip():
+                return name.strip()
+            return obj.reviewed_by.email
+        return None
+
+    def get_requested_label(self, obj):
+        from attendance.schedule_utils import format_overtime_label
+        return format_overtime_label(obj.requested_minutes)
+
+    def get_approved_label(self, obj):
+        from attendance.schedule_utils import format_overtime_label
+        return format_overtime_label(obj.approved_minutes or 0)
+
+    def get_actual_eligible_label(self, obj):
+        from attendance.schedule_utils import format_overtime_label
+        return format_overtime_label(obj.actual_eligible_minutes or 0)
+
+    def get_clock_summary(self, obj):
+        org_settings_map = self.context.get('org_settings_map') or {}
+        org_settings = org_settings_map.get(obj.organization_id)
+        return compute_overtime_clock_summary(
+            obj.employee, obj.requested_date, org_settings=org_settings
+        )
+
+    def validate_requested_date(self, value):
+        import datetime as _py_dt
+
+        parsed_date = _parse_bs_date_str(value, 'Overtime Date')
+        today_bs = nepali_datetime.datetime.now().date()
+        min_allowed_ad = today_bs.to_datetime_date() - _py_dt.timedelta(days=7)
+        if parsed_date.to_datetime_date() < min_allowed_ad:
+            raise serializers.ValidationError(
+                'Post-shift overtime claims can only be submitted within the last 7 days.'
+            )
+        return parsed_date
+
+    def validate_requested_minutes(self, value):
+        if value is None or int(value) < 1:
+            raise serializers.ValidationError('Requested overtime must be at least 1 minute.')
+        if int(value) > 720:
+            raise serializers.ValidationError('Requested overtime cannot exceed 720 minutes (12 hours) per day.')
+        return int(value)
+
+    def validate_reason(self, value):
+        if not value or not str(value).strip():
+            raise serializers.ValidationError('Please provide a reason for the overtime request.')
+        return str(value).strip()
 
 

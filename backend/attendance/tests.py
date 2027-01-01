@@ -1106,6 +1106,7 @@ class AttendanceScheduleAutoCheckoutOvertimeTests(TestCase):
             check_in_time=None,
             check_out_time=None,
             overtime_grace_minutes=10,
+            require_overtime_approval=False,
         )
 
     def test_default_settings_use_auto_mode_0930_to_1700(self):
@@ -1436,6 +1437,7 @@ class WorkActivityLogTests(TestCase):
             check_in_time=time(9, 0),
             check_out_time=time(17, 0),
             max_daily_break_minutes=60,
+            require_overtime_approval=False,
         )
 
     def test_activity_guards_not_checked_in_overlap_and_other_note(self):
@@ -1837,6 +1839,7 @@ class GlobalOvertimePolicyAndCsvAuditTests(TestCase):
             overtime_checkin_grace_minutes=15,
             overtime_grace_minutes=10,
             deduct_breaks_from_overtime=False,
+            require_overtime_approval=False,
         )
 
     def test_strict_checkin_and_shift_unit_scenarios(self):
@@ -2113,6 +2116,274 @@ class GlobalOvertimePolicyAndCsvAuditTests(TestCase):
             'overtime_checkin_grace_minutes': 250,
         }, format='json')
         self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+class OvertimeApprovalRequestTests(TestCase):
+    """
+    Tests for the Admin-Approved Overtime Request workflow:
+    - Default require_overtime_approval=True hides unapproved OT (0m everywhere)
+    - Post-shift claim + partial Admin approval credits exact approved minutes across UI & CSV
+    - Pre-approval settles min(approved_minutes, actual_policy_eligible_OT) upon check-out
+    - Duplicate active guard, rejection & re-submission, 7-day past limit, role permissions
+    """
+
+    def setUp(self):
+        from organization.models import OrganizationSettings
+
+        self.client = APIClient()
+        self.org = Organization.objects.create(name="OT Approval Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Tech")
+        self.post = Post.objects.create(department=self.dept, title="Engineer")
+
+        self.admin_user = Account.objects.create(
+            email="ot.req.admin@test.com", first_name="OT", last_name="Admin", is_superuser=True
+        )
+        self.org.admin_users.add(self.admin_user)
+
+        self.emp_user = Account.objects.create(
+            email="ot.req.emp@test.com", first_name="OT", last_name="Employee"
+        )
+        self.emp = Employee.objects.create(
+            user=self.emp_user,
+            post=self.post,
+            phone_no="9800000301",
+            official_email="ot.req.emp@test.com",
+            personal_email="ot.req.emp.p@test.com",
+            father_name="Father OT",
+        )
+
+        self.office_lat, self.office_lng = 27.7042, 85.3067
+        self.org_settings = OrganizationSettings.objects.create(
+            organization=self.org,
+            office_latitude=self.office_lat,
+            office_longitude=self.office_lng,
+            allowed_attendance_radius=100,
+            enable_in_office_attendance=True,
+            enable_remote_attendance=True,
+            checkout_mode='manual',
+            enforce_check_in_window=False,
+            check_in_time=time(9, 30),
+            check_out_time=time(17, 0),
+            overtime_enabled=True,
+            overtime_policy_mode='strict_checkin_and_shift',
+            overtime_checkin_grace_minutes=15,
+            overtime_grace_minutes=10,
+            deduct_breaks_from_overtime=False,
+            require_overtime_approval=True,
+        )
+
+    def test_unapproved_ot_hidden_then_visible_after_post_shift_partial_approval(self):
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+        today_bs = real_ndt(2083, 9, 15, 18, 0, 0).date()
+
+        self.client.force_authenticate(user=self.emp_user)
+        with patch('nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 9, 15, 9, 30, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+            # Check out at 18:00 (60m policy-eligible) WITHOUT an approved OvertimeRequest -> 0m recorded!
+            mock_dt.now.return_value = real_ndt(2083, 9, 15, 18, 0, 0)
+            co = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co.status_code, status.HTTP_200_OK)
+            self.assertEqual(co.data['overtime_minutes'], 0)
+            self.assertFalse(co.data['is_overtime'])
+
+            # today-status hides official OT (0m) but surfaces eligible_overtime_minutes_today=60 for request modal
+            st = self.client.get('/api/attendance/today-status/')
+            self.assertEqual(st.data['overtime_minutes_today'], 0)
+            self.assertTrue(st.data['require_overtime_approval'])
+            self.assertEqual(st.data['eligible_overtime_minutes_today'], 60)
+
+            # CSV shows 0m OT before approval
+            csv_before = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=9').content.decode('utf-8')
+            self.assertIn('Total Overtime,0m', csv_before)
+
+            # Employee submits post-shift Overtime Request for 60m
+            req_res = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': str(today_bs),
+                'requested_minutes': 60,
+                'reason': 'Production release deployment',
+            }, format='json')
+            self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+            self.assertEqual(req_res.data['actual_eligible_minutes'], 60)
+            self.assertEqual(req_res.data['clock_summary']['policy_eligible_minutes'], 60)
+            req_id = req_res.data['id']
+
+            # Duplicate active request for same date is rejected (409)
+            dup = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': str(today_bs),
+                'requested_minutes': 30,
+                'reason': 'Duplicate claim',
+            }, format='json')
+            self.assertEqual(dup.status_code, status.HTTP_409_CONFLICT)
+
+            # Employee cannot self-approve (403)
+            self_app = self.client.patch(f'/api/attendance/overtime-requests/{req_id}/action/', {
+                'status': 'approved',
+            }, format='json')
+            self.assertEqual(self_app.status_code, status.HTTP_403_FORBIDDEN)
+
+            # Admin approves with partial 45m + admin note
+            self.client.force_authenticate(user=self.admin_user)
+            adm_list = self.client.get('/api/attendance/overtime-requests/?status=pending')
+            self.assertEqual(adm_list.status_code, status.HTTP_200_OK)
+            self.assertEqual(len(adm_list.data), 1)
+            self.assertEqual(adm_list.data[0]['clock_summary']['policy_eligible_minutes'], 60)
+
+            app_res = self.client.patch(f'/api/attendance/overtime-requests/{req_id}/action/', {
+                'status': 'approved',
+                'approved_minutes': 45,
+                'admin_note': 'Approved 45m for deployment',
+            }, format='json')
+            self.assertEqual(app_res.status_code, status.HTTP_200_OK)
+            self.assertEqual(app_res.data['status'], 'approved')
+            self.assertEqual(app_res.data['approved_minutes'], 45)
+
+            # Immediately visible on Attendance List, Today Status, and BOTH CSVs!
+            self.client.force_authenticate(user=self.emp_user)
+            st_after = self.client.get('/api/attendance/today-status/')
+            self.assertEqual(st_after.data['overtime_minutes_today'], 45)
+            self.assertTrue(st_after.data['is_overtime_today'])
+
+            list_after = self.client.get(f'/api/attendance/list/?employee={self.emp.id}')
+            self.assertEqual(list_after.data['results'][0]['overtime_minutes'], 45)
+
+            my_csv = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=9').content.decode('utf-8')
+            self.assertIn('Total Overtime,+45m', my_csv)
+
+            self.client.force_authenticate(user=self.admin_user)
+            adm_csv = self.client.get('/api/attendance/generate-report/?year=2083&month=9').content.decode('utf-8')
+            self.assertIn('45m', adm_csv)
+
+    def test_pre_approval_caps_final_ot_to_min_of_approved_and_actual(self):
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+
+        with patch('nepali_datetime.datetime') as mock_dt:
+            # Day 1: Pre-approved 60m at 14:00, employee checks out at 17:30 (only 30m actual) -> gets 30m!
+            mock_dt.now.return_value = real_ndt(2083, 9, 16, 9, 30, 0)
+            self.client.force_authenticate(user=self.emp_user)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+
+            mock_dt.now.return_value = real_ndt(2083, 9, 16, 14, 0, 0)
+            pre1 = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-16',
+                'requested_minutes': 60,
+                'reason': 'Pre-approved evening task',
+            }, format='json')
+            self.assertEqual(pre1.status_code, status.HTTP_201_CREATED)
+
+            self.client.force_authenticate(user=self.admin_user)
+            self.assertEqual(
+                self.client.patch(f"/api/attendance/overtime-requests/{pre1.data['id']}/action/", {
+                    'status': 'approved',
+                    'approved_minutes': 60,
+                }, format='json').status_code,
+                status.HTTP_200_OK,
+            )
+
+            self.client.force_authenticate(user=self.emp_user)
+            mock_dt.now.return_value = real_ndt(2083, 9, 16, 17, 30, 0)
+            co1 = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co1.status_code, status.HTTP_200_OK)
+            self.assertEqual(co1.data['overtime_minutes'], 30)
+
+            # Day 2: Pre-approved 30m, employee works until 18:30 (90m actual) -> capped at 30m!
+            mock_dt.now.return_value = real_ndt(2083, 9, 17, 9, 30, 0)
+            self.assertEqual(
+                self.client.post('/api/attendance/check-in/', {'latitude': self.office_lat, 'longitude': self.office_lng}).status_code,
+                status.HTTP_200_OK,
+            )
+            pre2 = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-17',
+                'requested_minutes': 30,
+                'reason': 'Short pre-approved release check',
+            }, format='json')
+            self.assertEqual(pre2.status_code, status.HTTP_201_CREATED)
+
+            self.client.force_authenticate(user=self.admin_user)
+            self.assertEqual(
+                self.client.patch(f"/api/attendance/overtime-requests/{pre2.data['id']}/action/", {
+                    'status': 'approved',
+                    'approved_minutes': 30,
+                }, format='json').status_code,
+                status.HTTP_200_OK,
+            )
+
+            # While still clocked in at 17:45 (45m live), today-status caps live OT to 30m
+            self.client.force_authenticate(user=self.emp_user)
+            mock_dt.now.return_value = real_ndt(2083, 9, 17, 17, 45, 0)
+            st_live = self.client.get('/api/attendance/today-status/')
+            self.assertEqual(st_live.data['overtime_minutes_today'], 30)
+
+            # Check out at 18:30 (90m actual) -> capped at 30m
+            mock_dt.now.return_value = real_ndt(2083, 9, 17, 18, 30, 0)
+            co2 = self.client.post('/api/attendance/check-out/', {'latitude': self.office_lat, 'longitude': self.office_lng})
+            self.assertEqual(co2.status_code, status.HTTP_200_OK)
+            self.assertEqual(co2.data['overtime_minutes'], 30)
+
+    def test_rejection_allows_resubmission_and_7_day_window_enforced(self):
+        import nepali_datetime
+        from unittest.mock import patch
+
+        real_ndt = nepali_datetime.datetime
+        with patch('nepali_datetime.datetime') as mock_dt:
+            mock_dt.now.return_value = real_ndt(2083, 9, 20, 12, 0, 0)
+
+            # Admin cannot submit employee OT request (403)
+            self.client.force_authenticate(user=self.admin_user)
+            adm_post = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-20',
+                'requested_minutes': 60,
+                'reason': 'Admin test',
+            }, format='json')
+            self.assertEqual(adm_post.status_code, status.HTTP_403_FORBIDDEN)
+
+            # Employee > 7 days back -> 400
+            self.client.force_authenticate(user=self.emp_user)
+            old_req = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-10',
+                'requested_minutes': 60,
+                'reason': 'Too old',
+            }, format='json')
+            self.assertEqual(old_req.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Future date (pre-approval) -> 201
+            fut_req = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-22',
+                'requested_minutes': 90,
+                'reason': 'Scheduled weekend server migration',
+            }, format='json')
+            self.assertEqual(fut_req.status_code, status.HTTP_201_CREATED)
+
+            # Admin rejects -> employee can re-submit for same date
+            self.client.force_authenticate(user=self.admin_user)
+            rej = self.client.patch(f"/api/attendance/overtime-requests/{fut_req.data['id']}/action/", {
+                'status': 'rejected',
+                'admin_note': 'Please specify ticket number',
+            }, format='json')
+            self.assertEqual(rej.status_code, status.HTTP_200_OK)
+            self.assertEqual(rej.data['status'], 'rejected')
+
+            self.client.force_authenticate(user=self.emp_user)
+            resub = self.client.post('/api/attendance/overtime-requests/', {
+                'requested_date': '2083-09-22',
+                'requested_minutes': 60,
+                'reason': 'Server migration for ticket #412',
+            }, format='json')
+            self.assertEqual(resub.status_code, status.HTTP_201_CREATED)
+
 
 
 

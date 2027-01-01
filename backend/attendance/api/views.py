@@ -12,6 +12,7 @@ from attendance.models import (
     RemoteWorkPermission,
     RemoteWorkRequest,
     AttendanceCorrectionRequest,
+    OvertimeRequest,
     WorkActivityLog,
 )
 from attendance.utils import is_within_radius
@@ -32,6 +33,8 @@ from .serializers import (
     RemoteWorkPermissionSerializer,
     RemoteWorkRequestSerializer,
     AttendanceCorrectionRequestSerializer,
+    OvertimeRequestSerializer,
+    compute_overtime_clock_summary,
     get_monthly_correction_stats,
 )
 from rest_framework_simplejwt.tokens import AccessToken
@@ -482,8 +485,18 @@ class CheckOut(APIView):
                 break_minutes=day_break_mins,
                 org_settings=org_settings,
             )
-            if ot_mins > 0:
-                check_in.overtime_minutes = ot_mins
+            # Keep any existing pending/approved OvertimeRequest snapshot synced with actual clock OT
+            OvertimeRequest.objects.filter(
+                employee=request.user.employee,
+                requested_date=att.date,
+                status__in=['pending', 'approved'],
+            ).update(actual_eligible_minutes=ot_mins)
+
+            credited_ot = _resolve_approved_overtime(
+                request.user.employee, att.date, ot_mins, org_settings
+            )
+            if credited_ot > 0:
+                check_in.overtime_minutes = credited_ot
                 updated_fields.append('overtime_minutes')
 
         if updated_fields:
@@ -497,6 +510,33 @@ class CheckOut(APIView):
             "overtime_label": format_overtime_label(check_in.overtime_minutes),
             "is_auto_checked_out": check_in.is_auto_checked_out,
         })
+
+
+def _resolve_approved_overtime(employee, target_date, policy_ot_minutes, org_settings, approved_override=None):
+    """
+    Enforces OrganizationSettings.require_overtime_approval:
+    - When False: returns policy_ot_minutes directly (auto-credit).
+    - When True: checks for an approved OvertimeRequest for (employee, target_date)
+      and caps credited overtime at min(approved_minutes, policy_ot_minutes).
+      Returns 0 if no approved request exists so unapproved OT never shows on UI/CSV.
+    """
+    if not policy_ot_minutes or policy_ot_minutes <= 0:
+        return 0
+    require_approval = bool(getattr(org_settings, 'require_overtime_approval', True)) if org_settings else True
+    if not require_approval:
+        return int(policy_ot_minutes)
+    if approved_override is not None:
+        approved_mins = int(approved_override or 0)
+    else:
+        approved_req = OvertimeRequest.objects.filter(
+            employee=employee,
+            requested_date=target_date,
+            status='approved',
+        ).first()
+        approved_mins = int(approved_req.approved_minutes or 0) if approved_req else 0
+    if approved_mins <= 0:
+        return 0
+    return min(approved_mins, int(policy_ot_minutes))
 
 
 def _compute_session_seconds(checkins_sorted, att_date, today_bs, now_time):
@@ -554,9 +594,11 @@ class TodayAttendanceStatusAPIView(APIView):
             'check_out_time_window': None,
             'overtime_enabled': True,
             'overtime_policy_mode': 'strict_checkin_and_shift',
-            'overtime_checkin_grace_minutes': 15,
+            'overtime_checkin_grace_minutes': 10,
             'overtime_grace_minutes': 10,
             'deduct_breaks_from_overtime': False,
+            'require_overtime_approval': True,
+            'eligible_overtime_minutes_today': 0,
             'is_within_check_in_window': True,
             'check_in_window_message': None,
             'is_auto_checked_out_today': False,
@@ -604,9 +646,10 @@ class TodayAttendanceStatusAPIView(APIView):
                 'check_out_time_window': str(org_settings.check_out_time) if org_settings.check_out_time else None,
                 'overtime_enabled': bool(getattr(org_settings, 'overtime_enabled', True)),
                 'overtime_policy_mode': getattr(org_settings, 'overtime_policy_mode', 'strict_checkin_and_shift') or 'strict_checkin_and_shift',
-                'overtime_checkin_grace_minutes': int(org_settings.overtime_checkin_grace_minutes if getattr(org_settings, 'overtime_checkin_grace_minutes', None) is not None else 15),
+                'overtime_checkin_grace_minutes': int(org_settings.overtime_checkin_grace_minutes if getattr(org_settings, 'overtime_checkin_grace_minutes', None) is not None else 10),
                 'overtime_grace_minutes': int(org_settings.overtime_grace_minutes if org_settings.overtime_grace_minutes is not None else 10),
                 'deduct_breaks_from_overtime': bool(getattr(org_settings, 'deduct_breaks_from_overtime', False)),
+                'require_overtime_approval': bool(getattr(org_settings, 'require_overtime_approval', True)),
                 'max_daily_break_minutes': max_daily_break,
                 'is_within_check_in_window': within_window,
                 'check_in_window_message': window_err,
@@ -648,28 +691,43 @@ class TodayAttendanceStatusAPIView(APIView):
             if (not org_settings or getattr(org_settings, 'overtime_enabled', True))
             else 0
         )
-        if (
-            open_checkin is not None
-            and org_settings
-            and org_settings.check_out_time
-        ):
-            live_ot = compute_overtime_minutes(
-                now_np.time(),
-                org_settings.check_out_time,
-                org_settings.overtime_grace_minutes,
-                first_check_in=first_checkin.check_in if first_checkin else None,
-                scheduled_check_in=org_settings.check_in_time,
-                total_worked_seconds=timing['live_elapsed_seconds'],
-                break_minutes=act_summary['break_minutes'],
-                org_settings=org_settings,
-            )
-            overtime_today = max(overtime_today, live_ot)
+        eligible_ot_today = 0
+        if org_settings and org_settings.check_out_time:
+            if open_checkin is not None:
+                eligible_ot_today = compute_overtime_minutes(
+                    now_np.time(),
+                    org_settings.check_out_time,
+                    org_settings.overtime_grace_minutes,
+                    first_check_in=first_checkin.check_in if first_checkin else None,
+                    scheduled_check_in=org_settings.check_in_time,
+                    total_worked_seconds=timing['live_elapsed_seconds'],
+                    break_minutes=act_summary['break_minutes'],
+                    org_settings=org_settings,
+                )
+                live_credited = _resolve_approved_overtime(
+                    employee, today, eligible_ot_today, org_settings
+                )
+                overtime_today = max(overtime_today, live_credited)
+            else:
+                last_co = next((c.check_out for c in reversed(checkins_sorted) if c.check_out), None)
+                if last_co:
+                    eligible_ot_today = compute_overtime_minutes(
+                        last_co,
+                        org_settings.check_out_time,
+                        org_settings.overtime_grace_minutes,
+                        first_check_in=first_checkin.check_in if first_checkin else None,
+                        scheduled_check_in=org_settings.check_in_time,
+                        total_worked_seconds=timing['completed_seconds'],
+                        break_minutes=act_summary['break_minutes'],
+                        org_settings=org_settings,
+                    )
 
         schedule_meta.update({
             'is_auto_checked_out_today': is_auto_checked_out_today,
             'overtime_minutes_today': overtime_today,
             'is_overtime_today': overtime_today > 0,
             'overtime_label_today': format_overtime_label(overtime_today),
+            'eligible_overtime_minutes_today': int(eligible_ot_today),
         })
 
         return Response({
@@ -762,6 +820,7 @@ class AttendanceListAPIView(APIView):
 
         # Bulk-fetch WorkActivityLog rows for paginated records in 1 query (no N+1)
         activities_by_key = {}
+        approved_ot_today_by_emp = {}
         if paginated_qs:
             emp_ids = {att.employee_id for att in paginated_qs}
             dates = [att.date for att in paginated_qs if att.date is not None]
@@ -777,6 +836,14 @@ class AttendanceListAPIView(APIView):
                 for act in act_qs:
                     key = (act.employee_id, str(act.date))
                     activities_by_key.setdefault(key, []).append(act)
+                if org_settings and getattr(org_settings, 'require_overtime_approval', True):
+                    for ot_req in OvertimeRequest.objects.filter(
+                        organization=org,
+                        employee_id__in=emp_ids,
+                        requested_date=today_bs,
+                        status='approved',
+                    ):
+                        approved_ot_today_by_emp[ot_req.employee_id] = int(ot_req.approved_minutes or 0)
 
         result = []
         for att in paginated_qs:
@@ -819,7 +886,16 @@ class AttendanceListAPIView(APIView):
                     break_minutes=act_summary['break_minutes'],
                     org_settings=org_settings,
                 )
-                day_overtime_minutes = max(day_overtime_minutes, live_ot)
+                live_credited = _resolve_approved_overtime(
+                    att.employee,
+                    att.date,
+                    live_ot,
+                    org_settings,
+                    approved_override=approved_ot_today_by_emp.get(att.employee_id, 0)
+                    if getattr(org_settings, 'require_overtime_approval', True)
+                    else None,
+                )
+                day_overtime_minutes = max(day_overtime_minutes, live_credited)
             is_auto_checked_out = bool(last_co and last_co.is_auto_checked_out)
 
             total_hours = round(total_secs / 3600, 2)
@@ -1862,7 +1938,7 @@ class AdminCorrectionRequestActionAPIView(APIView):
                             is_break=True,
                         )
                     )
-                    corr_ot_mins = compute_overtime_minutes(
+                    raw_corr_ot = compute_overtime_minutes(
                         cout,
                         org_settings.check_out_time,
                         org_settings.overtime_grace_minutes,
@@ -1871,6 +1947,12 @@ class AdminCorrectionRequestActionAPIView(APIView):
                         total_worked_seconds=existing_secs + new_secs,
                         break_minutes=corr_break_mins,
                         org_settings=org_settings,
+                    )
+                    corr_ot_mins = _resolve_approved_overtime(
+                        req_obj.employee,
+                        req_obj.requested_date,
+                        raw_corr_ot,
+                        org_settings,
                     )
 
                 # Create CheckInOut entry
@@ -2186,6 +2268,279 @@ class EndWorkActivityAPIView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+# ─── Overtime Approval Request Workflow ──────────────────────────────────────
+
+
+class OvertimeRequestListCreateAPIView(APIView):
+    """
+    GET  /api/attendance/overtime-requests/
+      - Admin: lists organization's overtime requests (optional ?status=pending|approved|rejected)
+      - Employee: lists own overtime requests
+    POST /api/attendance/overtime-requests/
+      - Employee submits a pre-approval (today/future) or post-shift claim (up to 7 days back).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _get_admin_org(self, user):
+        if user.organization.exists():
+            return user.organization.first()
+        if getattr(user, 'is_superuser', False) or getattr(user, 'is_hr', False):
+            from organization.models import Organization
+            return Organization.objects.first()
+        return None
+
+    def get(self, request):
+        user = request.user
+        is_admin = user.organization.exists() or getattr(user, 'is_superuser', False)
+        if is_admin:
+            org = self._get_admin_org(user)
+            qs = OvertimeRequest.objects.select_related(
+                'employee__user', 'reviewed_by', 'organization'
+            )
+            if org:
+                qs = qs.filter(organization=org)
+            status_filter = request.query_params.get('status')
+            if status_filter in ('pending', 'approved', 'rejected'):
+                qs = qs.filter(status=status_filter)
+            org_ids = {obj.organization_id for obj in qs}
+            org_settings_map = {
+                s.organization_id: s
+                for s in OrganizationSettings.objects.filter(organization_id__in=org_ids)
+            }
+            serializer = OvertimeRequestSerializer(
+                qs, many=True, context={'org_settings_map': org_settings_map}
+            )
+            return Response(serializer.data)
+
+        employee = getattr(user, 'employee', None)
+        if not employee:
+            return Response([])
+        qs = OvertimeRequest.objects.filter(employee=employee).select_related(
+            'employee__user', 'reviewed_by', 'organization'
+        )
+        org_settings_map = {}
+        if employee.organization_id:
+            os_obj = OrganizationSettings.objects.filter(organization_id=employee.organization_id).first()
+            if os_obj:
+                org_settings_map[employee.organization_id] = os_obj
+        serializer = OvertimeRequestSerializer(
+            qs, many=True, context={'org_settings_map': org_settings_map}
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        if is_admin_user(request.user):
+            return Response(
+                {'error': 'Overtime requests are reserved for employee staff members only.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        employee = getattr(request.user, 'employee', None)
+        if not employee or not employee.organization:
+            return Response(
+                {'error': 'No employee profile linked to this account.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        org = employee.organization
+        org_settings = OrganizationSettings.objects.filter(organization=org).first()
+        if org_settings and not getattr(org_settings, 'overtime_enabled', True):
+            return Response(
+                {'error': 'Overtime tracking is currently disabled by your organization.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = OvertimeRequestSerializer(
+            data=request.data,
+            context={'org_settings_map': {org.id: org_settings} if org_settings else {}},
+        )
+        serializer.is_valid(raise_exception=True)
+        req_date = serializer.validated_data['requested_date']
+
+        # Max 1 active (pending or approved) request per employee per date
+        existing_active = OvertimeRequest.objects.filter(
+            employee=employee,
+            requested_date=req_date,
+            status__in=['pending', 'approved'],
+        ).first()
+        if existing_active:
+            return Response(
+                {
+                    'error': (
+                        f'You already have a {existing_active.status} overtime request '
+                        f'for {req_date}.'
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        clock_summary = compute_overtime_clock_summary(
+            employee, req_date, org_settings=org_settings
+        )
+        req_obj = serializer.save(
+            organization=org,
+            employee=employee,
+            actual_eligible_minutes=clock_summary['policy_eligible_minutes'],
+        )
+
+        # Notify Org Admins
+        try:
+            from notification.fcm import notify_user
+            emp_name = (
+                (employee.user.full_name or '').strip()
+                if employee.user
+                else f'Employee #{employee.id}'
+            ) or employee.user.email
+            ot_label = format_overtime_label(req_obj.requested_minutes) or f'+{req_obj.requested_minutes}m OT'
+            for admin_user in org.admin_users.all():
+                notify_user(
+                    user=admin_user,
+                    notification_type='attendance',
+                    title='New Overtime Request',
+                    body=f'{emp_name} requested {ot_label} for {req_date}.',
+                    reference_id=req_obj.id,
+                )
+        except Exception:
+            pass
+
+        out = OvertimeRequestSerializer(
+            req_obj,
+            context={'org_settings_map': {org.id: org_settings} if org_settings else {}},
+        )
+        return Response(out.data, status=status.HTTP_201_CREATED)
+
+
+class AdminOvertimeRequestActionAPIView(APIView):
+    """
+    PATCH /api/attendance/overtime-requests/<pk>/action/
+    Body: { "status": "approved" | "rejected", "approved_minutes": 45 (optional), "admin_note": "..." }
+    - Post-shift approval (employee already checked out on requested_date):
+      writes approved_minutes directly to CheckInOut.overtime_minutes so it immediately
+      displays in Attendance Logs, Analytics Chart, and CSV exports.
+    - Pre-approval (employee not checked out yet):
+      stores approved_minutes on OvertimeRequest; CheckOut automatically settles
+      min(approved_minutes, actual_policy_eligible_OT) when they check out.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        user = request.user
+        is_admin = user.organization.exists() or getattr(user, 'is_superuser', False)
+        if not is_admin:
+            return Response(
+                {'error': 'Only admins can review overtime requests.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            req_obj = OvertimeRequest.objects.select_related(
+                'employee__user', 'organization'
+            ).get(pk=pk)
+        except OvertimeRequest.DoesNotExist:
+            return Response({'error': 'Overtime request not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.organization.exists() and not user.organization.filter(id=req_obj.organization_id).exists():
+            return Response(
+                {'error': 'You do not have permission to review this overtime request.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if req_obj.status != 'pending':
+            return Response(
+                {'error': f'This overtime request has already been {req_obj.status}.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        action = (request.data.get('status') or '').strip().lower()
+        if action not in ('approved', 'rejected'):
+            return Response(
+                {'error': 'Invalid status. Must be "approved" or "rejected".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        admin_note = (request.data.get('admin_note') or '').strip()
+        org_settings = OrganizationSettings.objects.filter(organization=req_obj.organization).first()
+        clock_summary = compute_overtime_clock_summary(
+            req_obj.employee, req_obj.requested_date, org_settings=org_settings
+        )
+        req_obj.actual_eligible_minutes = clock_summary['policy_eligible_minutes']
+
+        if action == 'approved':
+            raw_approved = request.data.get('approved_minutes', None)
+            if raw_approved is None or str(raw_approved).strip() == '':
+                approved_mins = int(req_obj.requested_minutes)
+            else:
+                try:
+                    approved_mins = int(raw_approved)
+                except (TypeError, ValueError):
+                    return Response(
+                        {'error': 'approved_minutes must be a valid integer.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if approved_mins < 1 or approved_mins > 720:
+                    return Response(
+                        {'error': 'approved_minutes must be between 1 and 720.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            req_obj.status = 'approved'
+            req_obj.approved_minutes = approved_mins
+            req_obj.admin_note = admin_note
+            req_obj.reviewed_by = user
+            req_obj.save()
+
+            # Post-shift settlement: if employee has already checked out on requested_date,
+            # credit exact Admin-approved minutes immediately onto their closed CheckInOut.
+            att = Attendance.objects.filter(
+                employee=req_obj.employee,
+                date=req_obj.requested_date,
+            ).prefetch_related('check_ins_outs').first()
+            if att:
+                cios = sorted(list(att.check_ins_outs.all()), key=lambda c: c.id)
+                closed_cios = [c for c in cios if c.check_out is not None]
+                if closed_cios:
+                    target_cio = closed_cios[-1]
+                    for other in closed_cios[:-1]:
+                        if other.overtime_minutes != 0:
+                            other.overtime_minutes = 0
+                            other.save(update_fields=['overtime_minutes'])
+                    target_cio.overtime_minutes = approved_mins
+                    target_cio.save(update_fields=['overtime_minutes'])
+        else:
+            req_obj.status = 'rejected'
+            req_obj.approved_minutes = 0
+            req_obj.admin_note = admin_note
+            req_obj.reviewed_by = user
+            req_obj.save()
+
+        # Notify employee
+        try:
+            from notification.fcm import notify_user
+            if action == 'approved':
+                ot_label = format_overtime_label(req_obj.approved_minutes) or f'+{req_obj.approved_minutes}m OT'
+                body = f'Your overtime request for {req_obj.requested_date} was approved ({ot_label}).'
+            else:
+                body = f'Your overtime request for {req_obj.requested_date} was rejected.'
+                if admin_note:
+                    body += f' Note: {admin_note}'
+            notify_user(
+                user=req_obj.employee.user,
+                notification_type='attendance',
+                title='Overtime Request Updated',
+                body=body,
+                reference_id=req_obj.id,
+            )
+        except Exception:
+            pass
+
+        out = OvertimeRequestSerializer(
+            req_obj,
+            context={'org_settings_map': {req_obj.organization_id: org_settings} if org_settings else {}},
+        )
+        return Response(out.data, status=status.HTTP_200_OK)
+
 
 
 

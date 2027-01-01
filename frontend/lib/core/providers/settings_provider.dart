@@ -15,6 +15,7 @@ class OrgSettings {
   final int overtimeCheckInGraceMinutes;
   final int overtimeGraceMinutes;
   final bool deductBreaksFromOvertime;
+  final bool requireOvertimeApproval;
   final int maxDailyBreakMinutes;
   final double? officeLatitude;
   final double? officeLongitude;
@@ -33,9 +34,10 @@ class OrgSettings {
     this.checkOutTime = '17:00:00',
     this.overtimeEnabled = true,
     this.overtimePolicyMode = 'strict_checkin_and_shift',
-    this.overtimeCheckInGraceMinutes = 15,
+    this.overtimeCheckInGraceMinutes = 10,
     this.overtimeGraceMinutes = 10,
     this.deductBreaksFromOvertime = false,
+    this.requireOvertimeApproval = true,
     this.maxDailyBreakMinutes = 60,
     this.officeLatitude,
     this.officeLongitude,
@@ -59,10 +61,11 @@ class OrgSettings {
           (json['overtime_policy_mode'] ?? 'strict_checkin_and_shift')
               .toString(),
       overtimeCheckInGraceMinutes:
-          (json['overtime_checkin_grace_minutes'] as num?)?.toInt() ?? 15,
+          (json['overtime_checkin_grace_minutes'] as num?)?.toInt() ?? 10,
       overtimeGraceMinutes:
           (json['overtime_grace_minutes'] as num?)?.toInt() ?? 10,
       deductBreaksFromOvertime: json['deduct_breaks_from_overtime'] == true,
+      requireOvertimeApproval: json['require_overtime_approval'] ?? true,
       maxDailyBreakMinutes:
           (json['max_daily_break_minutes'] as num?)?.toInt() ?? 60,
       officeLatitude: json['office_latitude'] != null

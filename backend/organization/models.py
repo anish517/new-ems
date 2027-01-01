@@ -519,12 +519,16 @@ class OrganizationSettings(models.Model):
         help_text="Overtime eligibility policy (strict check-in + full shift, full shift duration, or legacy checkout time only)",
     )
     overtime_checkin_grace_minutes = models.PositiveIntegerField(
-        default=15,
+        default=10,
         help_text="Minutes past scheduled Check-In Time still eligible for Overtime under Strict Check-In mode",
     )
     deduct_breaks_from_overtime = models.BooleanField(
         default=False,
         help_text="When enabled, logged break time is deducted from worked hours before evaluating Overtime",
+    )
+    require_overtime_approval = models.BooleanField(
+        default=True,
+        help_text="When enabled, overtime only displays on UI and CSV after an Admin approves an Overtime Request",
     )
     auto_checkout_enabled_since = NepaliDateField(
         null=True,

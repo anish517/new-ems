@@ -32,6 +32,10 @@ urlpatterns = [
     path('correction-requests/monthly-summary/', views.CorrectionMonthlySummaryAPIView.as_view(), name='correction-monthly-summary'),
     path('correction-requests/<int:pk>/action/', views.AdminCorrectionRequestActionAPIView.as_view(), name='correction-request-action'),
 
+    # Overtime Approval Requests
+    path('overtime-requests/', views.OvertimeRequestListCreateAPIView.as_view(), name='overtime-requests'),
+    path('overtime-requests/<int:pk>/action/', views.AdminOvertimeRequestActionAPIView.as_view(), name='overtime-request-action'),
+
     # Independent Break & Work Activity Tracking
     path('activities/', views.WorkActivityListAPIView.as_view(), name='work-activities'),
     path('activities/start/', views.StartWorkActivityAPIView.as_view(), name='work-activity-start'),

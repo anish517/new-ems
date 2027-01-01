@@ -102,6 +102,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   List _adminCorrectionRequests = [];
   bool _correctionLoading = false;
 
+  // Overtime approval requests
+  List _myOvertimeRequests = [];
+  List _pendingOvertimeRequests = [];
+  String _adminOvertimeStatus = 'pending';
+  List _adminOvertimeRequests = [];
+  bool _overtimeLoading = false;
+
   // Schedule, Check-Out Mode & Overtime state (today status)
   String _checkoutMode = 'auto'; // 'manual' | 'auto'
   bool _enforceCheckInWindow = false;
@@ -110,9 +117,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   String? _firstCheckInTime;
   bool _overtimeEnabled = true;
   String _overtimePolicyMode = 'strict_checkin_and_shift';
-  int _overtimeCheckInGraceMinutes = 15;
+  int _overtimeCheckInGraceMinutes = 10;
   int _overtimeGraceMinutes = 10;
   bool _deductBreaksFromOvertime = false;
+  bool _requireOvertimeApproval = true;
+  int _eligibleOvertimeMinutesToday = 0;
   bool _isWithinCheckInWindow = true;
   String? _checkInWindowMessage;
   bool _isAutoCheckedOutToday = false;
@@ -139,7 +148,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   final _officeRadiusCtrl = TextEditingController(text: '100');
   final _maxFreeCorrectionsCtrl = TextEditingController(text: '2');
   final _correctionPenaltyCtrl = TextEditingController(text: '0.5');
-  final _overtimeCheckInGraceCtrl = TextEditingController(text: '15');
+  final _overtimeCheckInGraceCtrl = TextEditingController(text: '10');
   final _overtimeGraceCtrl = TextEditingController(text: '10');
   final _maxDailyBreakCtrl = TextEditingController(text: '60');
   bool _enableInOffice = true;
@@ -151,6 +160,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _settingsOvertimeEnabled = true;
   String _settingsOvertimePolicyMode = 'strict_checkin_and_shift';
   bool _settingsDeductBreaksFromOvertime = false;
+  bool _settingsRequireOvertimeApproval = true;
   TimeOfDay? _settingsCheckInTime = const TimeOfDay(hour: 9, minute: 30);
   TimeOfDay? _settingsCheckOutTime = const TimeOfDay(hour: 17, minute: 0);
   bool _geofenceLoading = false;
@@ -187,12 +197,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   @override
   void initState() {
     super.initState();
-    _adminTabs = TabController(length: 4, vsync: this);
+    _adminTabs = TabController(length: 5, vsync: this);
     _adminTabs.addListener(() {
       if (_adminTabs.indexIsChanging || _adminTabs.index != _selectedAdminTab) {
         if (mounted) {
           setState(() => _selectedAdminTab = _adminTabs.index);
           if (_adminTabs.index == 3) {
+            _loadOvertimeRequests();
+          } else if (_adminTabs.index == 4) {
             _loadGeofenceSettings();
           }
         }
@@ -474,7 +486,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
 
       final end = _parseTimeOfDay(_shiftCheckOutTime);
       int previewOt = 0;
-      if (_overtimeEnabled && end != null) {
+      if (_overtimeEnabled && !_requireOvertimeApproval && end != null) {
         final now = DateTime.now();
         final nowMins = now.hour * 60 + now.minute;
         final endMins = end.hour * 60 + end.minute;
@@ -518,6 +530,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
             }
           }
         }
+      }
+      if (_overtimeEnabled && _requireOvertimeApproval && _overtimeMinutesToday > 0) {
+        previewOt = _overtimeMinutesToday;
       }
       final toastText = previewOt > 0
           ? 'Auto Mode: Checking you out (+${previewOt}m Overtime)…'
@@ -602,12 +617,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         _loadDailyHistory(),
         _loadMyRemoteStatus(),
         _loadMyCorrectionRequests(),
+        _loadMyOvertimeRequests(),
       ]);
     } else {
       await Future.wait([
         _loadEmployees(),
         _loadRemoteList(),
         _loadPendingCorrections(),
+        _loadOvertimeRequests(),
         _loadGeofenceSettings(),
       ]);
     }
@@ -639,11 +656,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               (d['overtime_policy_mode'] ?? 'strict_checkin_and_shift')
                   .toString();
           _overtimeCheckInGraceMinutes =
-              ((d['overtime_checkin_grace_minutes'] ?? 15) as num).toInt();
+              ((d['overtime_checkin_grace_minutes'] ?? 10) as num).toInt();
           _overtimeGraceMinutes =
               ((d['overtime_grace_minutes'] ?? 10) as num).toInt();
           _deductBreaksFromOvertime =
               d['deduct_breaks_from_overtime'] == true;
+          _requireOvertimeApproval = d['require_overtime_approval'] ?? true;
+          _eligibleOvertimeMinutesToday =
+              ((d['eligible_overtime_minutes_today'] ?? 0) as num).toInt();
           _isWithinCheckInWindow = d['is_within_check_in_window'] != false;
           _checkInWindowMessage = d['check_in_window_message']?.toString();
           _isAutoCheckedOutToday = d['is_auto_checked_out_today'] == true;
@@ -1197,6 +1217,324 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     } catch (_) {}
   }
 
+  Future<void> _loadMyOvertimeRequests() async {
+    try {
+      final res = await ApiService()
+          .get('${AppConstants.attendanceBase}/overtime-requests/');
+      if (mounted) {
+        setState(() => _myOvertimeRequests =
+            res.data is List ? res.data : (res.data['results'] ?? []));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadOvertimeRequests({String? status}) async {
+    if (status != null) _adminOvertimeStatus = status;
+    setState(() => _overtimeLoading = true);
+    try {
+      final url = _adminOvertimeStatus == 'all'
+          ? '${AppConstants.attendanceBase}/overtime-requests/'
+          : '${AppConstants.attendanceBase}/overtime-requests/?status=$_adminOvertimeStatus';
+      final res = await ApiService().get(url);
+
+      final pendingRes = await ApiService().get(
+          '${AppConstants.attendanceBase}/overtime-requests/?status=pending');
+      final pendingList = pendingRes.data is List
+          ? pendingRes.data
+          : (pendingRes.data['results'] ?? []);
+
+      if (mounted) {
+        setState(() {
+          _adminOvertimeRequests =
+              res.data is List ? res.data : (res.data['results'] ?? []);
+          _pendingOvertimeRequests = pendingList;
+          _overtimeLoading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _overtimeLoading = false);
+    }
+  }
+
+  Future<void> _submitOvertimeRequest({
+    required String date,
+    required int minutes,
+    required String reason,
+  }) async {
+    try {
+      await ApiService().post(
+        '${AppConstants.attendanceBase}/overtime-requests/',
+        data: {
+          'requested_date': date,
+          'requested_minutes': minutes,
+          'reason': reason,
+        },
+      );
+      _showSnack('Overtime request submitted for admin approval!',
+          AppColors.success);
+      await _loadMyOvertimeRequests();
+    } catch (e) {
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
+    }
+  }
+
+  Future<void> _actionOvertimeRequest(
+    int id,
+    String action,
+    int? approvedMinutes,
+    String adminNote,
+  ) async {
+    try {
+      await ApiService().patch(
+        '${AppConstants.attendanceBase}/overtime-requests/$id/action/',
+        data: {
+          'status': action,
+          if (action == 'approved' && approvedMinutes != null)
+            'approved_minutes': approvedMinutes,
+          'admin_note': adminNote,
+        },
+      );
+      _showSnack(
+        action == 'approved'
+            ? 'Overtime request approved!'
+            : 'Overtime request rejected.',
+        action == 'approved' ? AppColors.success : AppColors.warning,
+      );
+      await _loadOvertimeRequests();
+    } catch (e) {
+      _showSnack(ApiService.getErrorMessage(e), AppColors.error);
+    }
+  }
+
+  Future<void> _showOvertimeRequestSheet() async {
+    final nowBs = NepaliDateTime.now();
+    final todayBs = NepaliDateTime(nowBs.year, nowBs.month, nowBs.day);
+    final minDateAd = DateTime.now().subtract(const Duration(days: 7));
+    final minBs = minDateAd.toNepaliDateTime();
+    final minDateBs = NepaliDateTime(minBs.year, minBs.month, minBs.day);
+
+    NepaliDateTime selectedDate = todayBs;
+    final defaultMins =
+        _eligibleOvertimeMinutesToday > 0 ? _eligibleOvertimeMinutesToday : 60;
+    final minsCtrl = TextEditingController(text: '$defaultMins');
+    final reasonCtrl = TextEditingController();
+    String? errorText;
+    bool submitting = false;
+
+    String fmtBs(NepaliDateTime d) =>
+        '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            backgroundColor: ctx.surface,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Iconsax.clock,
+                      color: Color(0xFFF59E0B), size: 20),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Request Overtime',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: ctx.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'Submit for pre-approval (today/upcoming) or claim extra hours worked (up to 7 days back). Overtime displays on logs & reports once approved by Admin.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () async {
+                        final picked = await showNepaliDatePickerDialog(
+                          context: ctx,
+                          title: 'Overtime Date (B.S.)',
+                          initial: selectedDate,
+                          minDate: minDateBs,
+                        );
+                        if (picked != null) {
+                          setDialogState(() {
+                            selectedDate = NepaliDateTime(
+                                picked.year, picked.month, picked.day);
+                            errorText = null;
+                          });
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Overtime Date (B.S.)',
+                          prefixIcon: Icon(Iconsax.calendar, size: 18),
+                        ),
+                        child: Text(
+                          fmtBs(selectedDate),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                            color: ctx.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Quick Duration',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: ctx.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        (30, '30m'),
+                        (60, '1h'),
+                        (90, '1h 30m'),
+                        (120, '2h'),
+                      ].map((opt) {
+                        final active = minsCtrl.text.trim() == '${opt.$1}';
+                        return ChoiceChip(
+                          label: Text(opt.$2,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color:
+                                    active ? Colors.white : ctx.textPrimary,
+                              )),
+                          selected: active,
+                          selectedColor: const Color(0xFFF59E0B),
+                          onSelected: (_) => setDialogState(() {
+                            minsCtrl.text = '${opt.$1}';
+                            errorText = null;
+                          }),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: minsCtrl,
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setDialogState(() => errorText = null),
+                      decoration: InputDecoration(
+                        labelText: 'Requested Overtime (Minutes)',
+                        hintText: 'e.g. 60',
+                        helperText: _eligibleOvertimeMinutesToday > 0 &&
+                                fmtBs(selectedDate) == fmtBs(todayBs)
+                            ? 'Detected policy-eligible OT today: ${_formatDurationMins(_eligibleOvertimeMinutesToday)}'
+                            : 'Enter between 1 and 720 minutes.',
+                        prefixIcon: const Icon(Iconsax.timer_1, size: 18),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: reasonCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => setDialogState(() => errorText = null),
+                      decoration: const InputDecoration(
+                        labelText: 'Reason for Overtime *',
+                        hintText:
+                            'e.g. Production deployment, urgent client fix...',
+                        prefixIcon: Icon(Iconsax.document_text, size: 18),
+                      ),
+                    ),
+                    if (errorText != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        errorText!,
+                        style: const TextStyle(
+                          color: AppColors.error,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFF59E0B),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: submitting
+                    ? null
+                    : () async {
+                        final mins = int.tryParse(minsCtrl.text.trim()) ?? 0;
+                        final reason = reasonCtrl.text.trim();
+                        if (mins < 1 || mins > 720) {
+                          setDialogState(() => errorText =
+                              'Please enter valid minutes between 1 and 720.');
+                          return;
+                        }
+                        if (reason.isEmpty) {
+                          setDialogState(() => errorText =
+                              'Please enter a reason for your overtime request.');
+                          return;
+                        }
+                        setDialogState(() => submitting = true);
+                        await _submitOvertimeRequest(
+                          date: fmtBs(selectedDate),
+                          minutes: mins,
+                          reason: reason,
+                        );
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      },
+                icon: submitting
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Iconsax.send_2, size: 16),
+                label: Text(submitting ? 'Submitting...' : 'Submit Request'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    minsCtrl.dispose();
+    reasonCtrl.dispose();
+  }
+
   Future<void> _loadPendingCorrections({String? status}) async {
     if (status != null) _adminCorrectionStatus = status;
     setState(() => _correctionLoading = true);
@@ -1262,11 +1600,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
               (d['overtime_policy_mode'] ?? 'strict_checkin_and_shift')
                   .toString();
           _overtimeCheckInGraceCtrl.text =
-              '${d['overtime_checkin_grace_minutes'] ?? 15}';
+              '${d['overtime_checkin_grace_minutes'] ?? 10}';
           _overtimeGraceCtrl.text =
               '${d['overtime_grace_minutes'] ?? 10}';
           _settingsDeductBreaksFromOvertime =
               d['deduct_breaks_from_overtime'] == true;
+          _settingsRequireOvertimeApproval =
+              d['require_overtime_approval'] ?? true;
           _maxDailyBreakCtrl.text =
               '${d['max_daily_break_minutes'] ?? 60}';
           _geofenceLoading = false;
@@ -1343,10 +1683,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
         'overtime_enabled': _settingsOvertimeEnabled,
         'overtime_policy_mode': _settingsOvertimePolicyMode,
         'overtime_checkin_grace_minutes':
-            int.tryParse(_overtimeCheckInGraceCtrl.text.trim()) ?? 15,
+            int.tryParse(_overtimeCheckInGraceCtrl.text.trim()) ?? 10,
         'overtime_grace_minutes':
             int.tryParse(_overtimeGraceCtrl.text.trim()) ?? 10,
         'deduct_breaks_from_overtime': _settingsDeductBreaksFromOvertime,
+        'require_overtime_approval': _settingsRequireOvertimeApproval,
         'max_daily_break_minutes':
             int.tryParse(_maxDailyBreakCtrl.text.trim()) ?? 60,
         'max_free_corrections_per_month':
@@ -2776,6 +3117,46 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                               spacing: 8,
                               runSpacing: 8,
                               children: [
+                                if (!isAdmin &&
+                                    _overtimeEnabled &&
+                                    _requireOvertimeApproval)
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: () => _showOvertimeRequestSheet(),
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF59E0B)
+                                              .withValues(alpha: 0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                              color: const Color(0xFFF59E0B),
+                                              width: 1.2),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Iconsax.clock,
+                                                size: 15,
+                                                color: Color(0xFFF59E0B)),
+                                            SizedBox(width: 6),
+                                            Text(
+                                              'Request Overtime',
+                                              style: TextStyle(
+                                                color: Color(0xFFF59E0B),
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 if (!isAdmin)
                                   Material(
                                     color: Colors.transparent,
@@ -3035,6 +3416,46 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                                 ),
                               ),
                               const SizedBox(width: 8),
+                              if (_overtimeEnabled &&
+                                  _requireOvertimeApproval) ...[
+                                Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    onTap: () => _showOvertimeRequestSheet(),
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 14, vertical: 10),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF59E0B)
+                                            .withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                            color: const Color(0xFFF59E0B),
+                                            width: 1.2),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Iconsax.clock,
+                                              size: 16,
+                                              color: Color(0xFFF59E0B)),
+                                          SizedBox(width: 8),
+                                          Text(
+                                            'Request Overtime',
+                                            style: TextStyle(
+                                              color: Color(0xFFF59E0B),
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               Material(
                                 color: Colors.transparent,
                                 child: InkWell(
@@ -3135,6 +3556,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                         Tab(
                             text:
                                 'Corrections (${_pendingCorrectionRequests.length})'),
+                        Tab(
+                            text:
+                                'Overtime (${_pendingOvertimeRequests.length})'),
                         const Tab(text: 'Geofence & Rules'),
                       ],
                     ),
@@ -3147,6 +3571,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                   else if (_selectedAdminTab == 2)
                     _buildAdminCorrectionTab()
                   else if (_selectedAdminTab == 3)
+                    _buildAdminOvertimeTab()
+                  else if (_selectedAdminTab == 4)
                     _buildGeofenceSettingsTab(isMobile),
                 ] else
                   _buildCheckInUI(isMobile),
@@ -3779,6 +4205,91 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 log: log,
                 fetchedAt: _historyFetchedAt,
                 onTap: () => _showLogDetails(log))),
+
+          // My Overtime Requests (shown when approval gate is active or employee has OT request history)
+          if (_overtimeEnabled &&
+              (_requireOvertimeApproval || _myOvertimeRequests.isNotEmpty)) ...[
+            if (_myOvertimeRequests.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'My Overtime Requests',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                        color: context.textPrimary),
+                  ),
+                  if (_requireOvertimeApproval)
+                    TextButton.icon(
+                      onPressed: () => _showOvertimeRequestSheet(),
+                      icon: const Icon(Iconsax.add,
+                          size: 14, color: Color(0xFFF59E0B)),
+                      label: const Text('Request OT',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFF59E0B))),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ..._myOvertimeRequests.map((req) => OvertimeRequestTile(
+                  req: req, isAdmin: false, onAction: null)),
+            ] else ...[
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: context.card,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: context.border),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Iconsax.clock,
+                          size: 18, color: Color(0xFFF59E0B)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Working extra hours past your shift?',
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: context.textPrimary),
+                          ),
+                          const Text(
+                            'Request Overtime approval — approved OT shows in your logs & monthly CSV',
+                            style: TextStyle(
+                                fontSize: 11, color: AppColors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => _showOvertimeRequestSheet(),
+                      child: const Text('Request',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                              color: Color(0xFFF59E0B))),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
 
           // My Correction Requests
           if (_myCorrectionRequests.isNotEmpty) ...[
@@ -5129,6 +5640,108 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     );
   }
 
+  Widget _buildAdminOvertimeTab() {
+    final filters = [
+      {
+        'id': 'pending',
+        'label': 'Pending',
+        'count': _pendingOvertimeRequests.length
+      },
+      {'id': 'approved', 'label': 'Approved History'},
+      {'id': 'rejected', 'label': 'Rejected History'},
+      {'id': 'all', 'label': 'All Records'},
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: filters.map((f) {
+              final id = f['id'] as String;
+              final isSelected = _adminOvertimeStatus == id;
+              final count = f['count'] as int?;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilterChip(
+                  label: Text(
+                    count != null ? '${f['label']} ($count)' : '${f['label']}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w800 : FontWeight.w600,
+                      color: isSelected ? Colors.white : context.textPrimary,
+                    ),
+                  ),
+                  selected: isSelected,
+                  selectedColor: const Color(0xFFF59E0B),
+                  backgroundColor: context.surface,
+                  checkmarkColor: Colors.white,
+                  showCheckmark: false,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFFF59E0B)
+                          : context.border,
+                    ),
+                  ),
+                  onSelected: (val) {
+                    if (val) {
+                      _loadOvertimeRequests(status: id);
+                    }
+                  },
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_overtimeLoading)
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.all(40),
+              child: CircularProgressIndicator(color: Color(0xFFF59E0B)),
+            ),
+          )
+        else if (_adminOvertimeRequests.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(32),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: context.surface,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: context.border),
+            ),
+            child: Text(
+              _adminOvertimeStatus == 'approved'
+                  ? 'No approved overtime requests found.'
+                  : (_adminOvertimeStatus == 'rejected'
+                      ? 'No rejected overtime requests found.'
+                      : (_adminOvertimeStatus == 'pending'
+                          ? 'No pending overtime requests.'
+                          : 'No overtime request records found.')),
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          )
+        else
+          ..._adminOvertimeRequests.map(
+            (req) => Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: OvertimeRequestTile(
+                req: req,
+                isAdmin: true,
+                onAction: (action, approvedMins, note) =>
+                    _actionOvertimeRequest(
+                        req['id'] as int, action, approvedMins, note),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildGeofenceSettingsTab(bool isMobile) {
     if (_geofenceLoading) {
       return const Center(
@@ -5811,9 +6424,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
                         labelText: 'Check-In Grace for Overtime (Minutes)',
-                        hintText: 'e.g. 15',
+                        hintText: 'e.g. 10',
                         helperText:
-                            'Employees arriving later than Check-In Time + this grace (e.g. > 9:45 AM for a 9:30 AM shift) are ineligible for Overtime that day.',
+                            'Employees arriving later than Check-In Time + this grace (e.g. > 9:40 AM for a 9:30 AM shift) are ineligible for Overtime that day.',
                         helperMaxLines: 2,
                         prefixIcon: Icon(Iconsax.login, size: 18),
                       ),
@@ -5848,6 +6461,26 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                       value: _settingsDeductBreaksFromOvertime,
                       onChanged: (v) => setState(
                           () => _settingsDeductBreaksFromOvertime = v),
+                      activeThumbColor: const Color(0xFFF59E0B),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Material(
+                    type: MaterialType.transparency,
+                    child: SwitchListTile(
+                      title: const Text(
+                        'Require Admin Approval for Overtime',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      subtitle: const Text(
+                        'When enabled, overtime stays hidden (0m) in Attendance Logs, Analytics Chart, and CSV exports until an Admin approves the employee\'s Overtime Request.',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                      value: _settingsRequireOvertimeApproval,
+                      onChanged: (v) => setState(
+                          () => _settingsRequireOvertimeApproval = v),
                       activeThumbColor: const Color(0xFFF59E0B),
                       contentPadding: EdgeInsets.zero,
                     ),
@@ -7111,6 +7744,447 @@ class _CorrectionRequestTileState extends State<CorrectionRequestTile> {
                               color: Colors.white,
                               fontWeight: FontWeight.w900,
                               fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Overtime Request Card (Employee & Admin Review) ─────────────────────────
+
+class OvertimeRequestTile extends StatefulWidget {
+  final Map<String, dynamic> req;
+  final bool isAdmin;
+  final Future<void> Function(
+      String action, int? approvedMinutes, String adminNote)? onAction;
+
+  const OvertimeRequestTile({
+    super.key,
+    required this.req,
+    required this.isAdmin,
+    this.onAction,
+  });
+
+  @override
+  State<OvertimeRequestTile> createState() => _OvertimeRequestTileState();
+}
+
+class _OvertimeRequestTileState extends State<OvertimeRequestTile> {
+  late final TextEditingController _approvedMinsCtrl;
+  final TextEditingController _noteCtrl = TextEditingController();
+  bool _isProcessing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final requested = ((widget.req['requested_minutes'] ?? 0) as num).toInt();
+    final clock = widget.req['clock_summary'] is Map
+        ? widget.req['clock_summary'] as Map
+        : const {};
+    final hasCheckedOut = clock['has_checked_out'] == true;
+    final policyEligible =
+        ((clock['policy_eligible_minutes'] ?? 0) as num).toInt();
+    final suggested = (hasCheckedOut &&
+            policyEligible > 0 &&
+            policyEligible < requested)
+        ? policyEligible
+        : requested;
+    _approvedMinsCtrl = TextEditingController(text: '$suggested');
+  }
+
+  @override
+  void dispose() {
+    _approvedMinsCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  String _fmtMins(int mins) {
+    if (mins <= 0) return '0m';
+    final h = mins ~/ 60;
+    final m = mins % 60;
+    if (h == 0) return '${m}m';
+    if (m == 0) return '${h}h';
+    return '${h}h ${m}m';
+  }
+
+  Future<void> _handleAction(String action) async {
+    if (_isProcessing || widget.onAction == null) return;
+    int? approvedMins;
+    if (action == 'approved') {
+      approvedMins = int.tryParse(_approvedMinsCtrl.text.trim());
+      if (approvedMins == null || approvedMins < 1 || approvedMins > 720) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Approved minutes must be between 1 and 720.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+        return;
+      }
+    }
+    setState(() => _isProcessing = true);
+    try {
+      await widget.onAction!(action, approvedMins, _noteCtrl.text.trim());
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = (widget.req['status'] ?? 'pending').toString();
+    final isPending = status == 'pending';
+    final isApproved = status == 'approved';
+    final empName = (widget.req['employee_name'] ?? 'Employee').toString();
+    final reqDate = (widget.req['requested_date'] ?? '').toString();
+    final requestedMins =
+        ((widget.req['requested_minutes'] ?? 0) as num).toInt();
+    final approvedMins =
+        ((widget.req['approved_minutes'] ?? 0) as num).toInt();
+    final reason = (widget.req['reason'] ?? '').toString();
+    final adminNote = widget.req['admin_note']?.toString();
+    final reviewedBy = widget.req['reviewed_by_name']?.toString();
+    final clock = widget.req['clock_summary'] is Map
+        ? widget.req['clock_summary'] as Map
+        : const {};
+    final checkIn = clock['check_in_time']?.toString();
+    final checkOut = clock['check_out_time']?.toString();
+    final workedHours = (clock['worked_hours'] as num?)?.toDouble() ?? 0.0;
+    final policyEligible =
+        ((clock['policy_eligible_minutes'] ?? 0) as num).toInt();
+    final policyWarning = clock['policy_warning']?.toString();
+
+    final statusColor = isApproved
+        ? const Color(0xFF10B981)
+        : (status == 'rejected'
+            ? const Color(0xFFEF4444)
+            : const Color(0xFFF59E0B));
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: context.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isPending
+              ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+              : context.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Iconsax.clock, size: 18, color: statusColor),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.isAdmin
+                          ? '$empName · ${_formatDate(reqDate, fallback: reqDate)}'
+                          : _formatDate(reqDate, fallback: reqDate),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isApproved
+                          ? 'Requested: ${_fmtMins(requestedMins)} · Approved: +${_fmtMins(approvedMins)}'
+                          : 'Requested Overtime: +${_fmtMins(requestedMins)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: statusColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  status.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // Clock & Policy Verification Strip (especially helpful for Admin)
+          if (widget.isAdmin || checkIn != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: context.card,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: context.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Clock: ${checkIn?.split('.').first ?? '--:--'} → ${checkOut?.split('.').first ?? '--:--'}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: context.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        'Worked: ${workedHours.toStringAsFixed(2)}h',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      Text(
+                        'Policy Eligible: ${_fmtMins(policyEligible)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: policyEligible > 0
+                              ? const Color(0xFF10B981)
+                              : AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (policyWarning != null && policyWarning.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Iconsax.warning_2,
+                            size: 14, color: Color(0xFFF59E0B)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            policyWarning,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFF59E0B),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: context.card.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Iconsax.message_text,
+                    size: 14, color: AppColors.textSecondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    reason,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontStyle: FontStyle.italic,
+                      color: context.textPrimary.withValues(alpha: 0.9),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          if (!isPending &&
+              ((adminNote != null && adminNote.isNotEmpty) ||
+                  (reviewedBy != null && reviewedBy.isNotEmpty))) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Iconsax.info_circle,
+                    size: 14, color: AppColors.textSecondary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    [
+                      if (reviewedBy != null && reviewedBy.isNotEmpty)
+                        'Reviewed by $reviewedBy',
+                      if (adminNote != null && adminNote.isNotEmpty)
+                        'Note: $adminNote',
+                    ].join(' · '),
+                    style: const TextStyle(
+                        fontSize: 12, color: AppColors.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+          if (widget.isAdmin && isPending && widget.onAction != null) ...[
+            const SizedBox(height: 14),
+            Divider(color: context.border),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                SizedBox(
+                  width: 170,
+                  child: TextField(
+                    controller: _approvedMinsCtrl,
+                    enabled: !_isProcessing,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Approve Mins',
+                      isDense: true,
+                      filled: true,
+                      fillColor: context.card,
+                      prefixIcon: const Icon(Iconsax.timer_1, size: 16),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _noteCtrl,
+                    enabled: !_isProcessing,
+                    decoration: InputDecoration(
+                      labelText: 'Admin Note (Optional)',
+                      hintText: 'e.g. Approved for deployment...',
+                      isDense: true,
+                      filled: true,
+                      fillColor: context.card,
+                      prefixIcon: const Icon(Iconsax.edit_2, size: 16),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap:
+                        _isProcessing ? null : () => _handleAction('rejected'),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: const Color(0xFFEF4444), width: 1.4),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Iconsax.close_circle,
+                              size: 17, color: Color(0xFFEF4444)),
+                          SizedBox(width: 6),
+                          Text(
+                            'Reject',
+                            style: TextStyle(
+                              color: Color(0xFFEF4444),
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap:
+                        _isProcessing ? null : () => _handleAction('approved'),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_isProcessing)
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white),
+                            )
+                          else
+                            const Icon(Iconsax.tick_circle,
+                                size: 17, color: Colors.white),
+                          const SizedBox(width: 8),
+                          Text(
+                            _isProcessing ? 'Saving...' : 'Approve Overtime',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
                             ),
                           ),
                         ],

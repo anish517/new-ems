@@ -265,6 +265,7 @@ class OrganizationSettingsSerializer(serializers.ModelSerializer):
             "overtime_checkin_grace_minutes",
             "overtime_grace_minutes",
             "deduct_breaks_from_overtime",
+            "require_overtime_approval",
             "max_daily_break_minutes",
             "enable_daily_performance",
             "max_free_corrections_per_month",

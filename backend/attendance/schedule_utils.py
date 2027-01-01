@@ -61,8 +61,8 @@ def compute_overtime_minutes(
             getattr(org_settings, "overtime_policy_mode", "strict_checkin_and_shift")
             or "strict_checkin_and_shift"
         )
-        checkin_grace_val = getattr(org_settings, "overtime_checkin_grace_minutes", 15)
-        checkin_grace = max(0, int(checkin_grace_val if checkin_grace_val is not None else 15))
+        checkin_grace_val = getattr(org_settings, "overtime_checkin_grace_minutes", 10)
+        checkin_grace = max(0, int(checkin_grace_val if checkin_grace_val is not None else 10))
         deduct_breaks = bool(getattr(org_settings, "deduct_breaks_from_overtime", False))
         if scheduled_check_in is None:
             scheduled_check_in = getattr(org_settings, "check_in_time", None)
@@ -76,7 +76,7 @@ def compute_overtime_minutes(
             if (first_check_in is None and total_worked_seconds is None)
             else "strict_checkin_and_shift"
         )
-        checkin_grace = 15
+        checkin_grace = 10
         deduct_breaks = False
 
     if actual_checkout is None or scheduled_checkout is None:

@@ -127,25 +127,30 @@ df -h /      # Confirm >= 15-20 GB free disk space
 
 ### 3.3 GitLab CI/CD Variables (One-Time)
 
-In GitLab, go to **Project → Settings → CI/CD → Variables** and add these **6 variables** (mark all as **Protected** and **Masked** where supported; uncheck *Expand variable reference*):
+In GitLab, go to **Project → Settings → CI/CD → Variables** and add these **6 variables**:
 
-| Variable Name | Type | Description |
+| Variable Name | Source on Developer PC | Type & Recommended Flags |
 | :--- | :--- | :--- |
-| `ANDROID_KEYSTORE_BASE64` | Variable | Base64-encoded upload keystore (`.jks`) |
-| `ANDROID_KEYSTORE_PASSWORD` | Variable | Keystore `storePassword` (from local `key.properties`) |
-| `ANDROID_KEY_PASSWORD` | Variable | Key `keyPassword` (from local `key.properties`) |
-| `ANDROID_KEY_ALIAS` | Variable | Key `keyAlias` (from local `key.properties`) |
-| `GOOGLE_SERVICES_JSON_BASE64` | Variable | Base64-encoded `frontend/android/app/google-services.json` |
-| `PLAY_STORE_JSON_KEY` | Variable | Full JSON text of the Google Play service account key |
+| `ANDROID_KEYSTORE_PASSWORD` | `storePassword=` line in `frontend/android/key.properties` | `Variable` · **Protected** · **Masked** · Uncheck *Expand variable reference* |
+| `ANDROID_KEY_PASSWORD` | `keyPassword=` line in `frontend/android/key.properties` | `Variable` · **Protected** · **Masked** · Uncheck *Expand variable reference* |
+| `ANDROID_KEY_ALIAS` | `keyAlias=` line in `frontend/android/key.properties` | `Variable` · **Protected** · **Masked** · Uncheck *Expand variable reference* |
+| `ANDROID_KEYSTORE_BASE64` | Base64 of the `.jks` file in `storeFile=` (`key.properties`) | `Variable` · **Protected** · **Masked** · Uncheck *Expand variable reference* |
+| `GOOGLE_SERVICES_JSON_BASE64` | Base64 of `frontend/android/app/google-services.json` | `Variable` · **Protected** · **Masked** · Uncheck *Expand variable reference* |
+| `PLAY_STORE_JSON_KEY` | Full JSON text of the Google Play service account `.json` | `Variable` · **Protected** *(multiline JSON cannot be masked in GitLab — this is normal)* · Uncheck *Expand variable reference* |
+
+> **Critical GitLab Checklist:**
+> 1. **Uncheck "Expand variable reference"** on all 6 variables so any `$` characters inside passwords are not altered by GitLab.
+> 2. Go to **Project → Settings → Repository → Protected tags** and add **`v*`** so version tag pipelines (e.g. `v2.0.2`) can read your Protected variables.
 
 #### Generate Base64 Values on Windows (PowerShell)
-Run these commands locally to copy each Base64 string straight to your clipboard (nothing is printed to screen or saved to git):
+Run these commands locally from `f:\emp\ems-full-stack` to copy each Base64 string straight to your clipboard (nothing is printed to screen or saved to git):
 
 ```powershell
-# 1. Copy upload keystore (.jks) as Base64
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\upload-keystore.jks")) | Set-Clipboard
+# 1. Copy upload keystore (.jks) as Base64 -> paste into ANDROID_KEYSTORE_BASE64
+#    (Adjust the path to match storeFile= in your frontend\android\key.properties)
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("frontend\android\app\upload-keystore.jks")) | Set-Clipboard
 
-# 2. Copy Firebase google-services.json as Base64
+# 2. Copy Firebase google-services.json as Base64 -> paste into GOOGLE_SERVICES_JSON_BASE64
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("frontend\android\app\google-services.json")) | Set-Clipboard
 ```
 
