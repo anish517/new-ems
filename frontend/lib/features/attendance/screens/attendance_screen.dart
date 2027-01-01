@@ -3416,6 +3416,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                 isCheckedIn: _isCheckedIn,
                 elapsedSecondsToday: _elapsedSecondsToday,
                 todayBreakMinutes: _todayBreakMinutes,
+                todayWorkActivityMinutes: _todayWorkActivityMinutes,
                 overtimeMinutesToday: _overtimeMinutesToday,
               );
               if (heroConstraints.maxWidth >= 860) {

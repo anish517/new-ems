@@ -13,13 +13,17 @@ class _DailyPoint {
   final double grossHours;
   final double netHours;
   final int breakMinutes;
+  final int workActivityMinutes;
   final int overtimeMinutes;
   final String overtimeLabel;
+  final bool isHighBreak;
   final bool isRemote;
   final bool isLiveToday;
   final bool isMissedCheckout;
   final String? checkInTime;
   final String? checkOutTime;
+  final List<String> breakDetails;
+  final List<String> workDetails;
 
   const _DailyPoint({
     required this.rawDate,
@@ -29,13 +33,17 @@ class _DailyPoint {
     required this.grossHours,
     required this.netHours,
     required this.breakMinutes,
+    required this.workActivityMinutes,
     required this.overtimeMinutes,
     required this.overtimeLabel,
+    required this.isHighBreak,
     required this.isRemote,
     required this.isLiveToday,
     required this.isMissedCheckout,
     this.checkInTime,
     this.checkOutTime,
+    this.breakDetails = const [],
+    this.workDetails = const [],
   });
 }
 
@@ -46,6 +54,7 @@ class AttendanceAnalyticsChart extends StatefulWidget {
   final bool isCheckedIn;
   final int elapsedSecondsToday;
   final int todayBreakMinutes;
+  final int todayWorkActivityMinutes;
   final int overtimeMinutesToday;
 
   const AttendanceAnalyticsChart({
@@ -56,6 +65,7 @@ class AttendanceAnalyticsChart extends StatefulWidget {
     this.isCheckedIn = false,
     this.elapsedSecondsToday = 0,
     this.todayBreakMinutes = 0,
+    this.todayWorkActivityMinutes = 0,
     this.overtimeMinutesToday = 0,
   });
 
@@ -66,6 +76,7 @@ class AttendanceAnalyticsChart extends StatefulWidget {
 
 class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
   bool _showFullMonth = false; // false = Last 7 Days, true = Full Month
+  bool _showBreakdown = true; // true = Stacked Breakdown, false = Net Active Only
   int _touchedIndex = -1;
 
   static const _shortMonths = [
@@ -181,15 +192,17 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
       double net =
           ((raw['net_hours'] ?? raw['total_hours'] ?? 0) as num).toDouble();
       int breakMins = ((raw['break_minutes'] ?? 0) as num).toInt();
+      int workActMins = ((raw['work_activity_minutes'] ?? 0) as num).toInt();
       int otMins = ((raw['overtime_minutes'] ?? 0) as num).toInt();
 
       if (isActiveToday && widget.isCheckedIn) {
         final liveHrs = widget.elapsedSecondsToday / 3600.0;
-        if (liveHrs > gross) {
-          gross = liveHrs;
-        }
+        if (liveHrs > gross) gross = liveHrs;
         if (widget.todayBreakMinutes > breakMins) {
           breakMins = widget.todayBreakMinutes;
+        }
+        if (widget.todayWorkActivityMinutes > workActMins) {
+          workActMins = widget.todayWorkActivityMinutes;
         }
         if (widget.overtimeMinutesToday > otMins) {
           otMins = widget.overtimeMinutesToday;
@@ -197,9 +210,34 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
         net = math.max(0.0, gross - (breakMins / 60.0));
       }
 
+      // Extract per-category breakdown strings from activities list if available
+      final breakDetails = <String>[];
+      final workDetails = <String>[];
+      final rawActs = raw['activities'];
+      if (rawActs is List) {
+        final breakByCat = <String, int>{};
+        final workByCat = <String, int>{};
+        for (final act in rawActs) {
+          if (act is! Map) continue;
+          final label =
+              (act['category_label'] ?? act['category'] ?? 'Activity')
+                  .toString();
+          final mins = ((act['duration_minutes'] ?? 0) as num).toInt();
+          if (mins <= 0) continue;
+          if (act['is_break'] == true) {
+            breakByCat[label] = (breakByCat[label] ?? 0) + mins;
+          } else {
+            workByCat[label] = (workByCat[label] ?? 0) + mins;
+          }
+        }
+        breakByCat.forEach((k, v) => breakDetails.add('$k ${_fmtMins(v)}'));
+        workByCat.forEach((k, v) => workDetails.add('$k ${_fmtMins(v)}'));
+      }
+
       final otLabelRaw = (raw['overtime_label'] ?? '').toString().trim();
-      final otLabel =
-          otLabelRaw.isNotEmpty ? otLabelRaw : (otMins > 0 ? '+${_fmtMins(otMins)} OT' : '');
+      final otLabel = otLabelRaw.isNotEmpty
+          ? otLabelRaw
+          : (otMins > 0 ? '+${_fmtMins(otMins)} OT' : '');
 
       final isLive = isActiveToday && widget.isCheckedIn;
       final checkInStr = raw['check_in_time']?.toString();
@@ -219,13 +257,17 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
           grossHours: gross < 0 ? 0 : gross,
           netHours: net < 0 ? 0 : net,
           breakMinutes: breakMins < 0 ? 0 : breakMins,
+          workActivityMinutes: workActMins < 0 ? 0 : workActMins,
           overtimeMinutes: otMins < 0 ? 0 : otMins,
           overtimeLabel: otLabel,
+          isHighBreak: raw['is_high_break'] == true,
           isRemote: raw['is_remote'] == true,
           isLiveToday: isLive,
           isMissedCheckout: isMissedCheckout,
           checkInTime: checkInStr,
           checkOutTime: checkOutStr,
+          breakDetails: breakDetails,
+          workDetails: workDetails,
         ),
       );
     }
@@ -251,21 +293,32 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
     final avgSource = completedPoints.isNotEmpty
         ? completedPoints
         : points.where((p) => p.grossHours > 0).toList();
-    final double avgHours = avgSource.isEmpty
+    final double avgNetHours = avgSource.isEmpty
+        ? 0.0
+        : avgSource.fold<double>(0.0, (s, p) => s + p.netHours) /
+            avgSource.length;
+    final double avgGrossHours = avgSource.isEmpty
         ? 0.0
         : avgSource.fold<double>(0.0, (s, p) => s + p.grossHours) /
             avgSource.length;
-    final int totalBreaks =
+
+    final int totalWorkActMins =
+        points.fold<int>(0, (s, p) => s + p.workActivityMinutes);
+    final int totalBreakMins =
         points.fold<int>(0, (s, p) => s + p.breakMinutes);
     final int totalOvertimeMins =
         points.fold<int>(0, (s, p) => s + p.overtimeMinutes);
     final int otDays = points.where((p) => p.overtimeMinutes > 0).length;
+    final int highBreakDays = points.where((p) => p.isHighBreak).length;
+
     final bool hasLivePoint = points.any((p) => p.isLiveToday);
     final bool hasMissedPoint = points.any((p) => p.isMissedCheckout);
+    final bool hasOvertime = totalOvertimeMins > 0;
 
     double maxVal = targetHours;
     for (final p in points) {
-      if (p.grossHours > maxVal) maxVal = p.grossHours;
+      final h = _showBreakdown ? p.grossHours : p.netHours;
+      if (h > maxVal) maxVal = h;
     }
     final double maxY = math.max(8.0, ((maxVal + 1.2) / 2.0).ceil() * 2.0);
     final double yInterval = maxY <= 10 ? 2.0 : (maxY <= 15 ? 3.0 : 4.0);
@@ -288,7 +341,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Header + Range Switcher ────────────────────────────────────────
+          // ── Header + Dual Controls ─────────────────────────────────────────
           Row(
             children: [
               Container(
@@ -309,7 +362,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Daily Hours Analytics',
+                      'Work & Activity Analytics',
                       style: TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w800,
@@ -319,60 +372,112 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Hover any bar for net hours, breaks & overtime',
+                      _showBreakdown
+                          ? 'Stacked core work, work activities, breaks & overtime'
+                          : 'Net active working hours (breaks excluded)',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: context.textSecondary,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: context.card,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: context.border),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _RangePill(
-                      label: '7 Days',
-                      selected: !_showFullMonth,
-                      onTap: () => setState(() {
-                        _showFullMonth = false;
-                        _touchedIndex = -1;
-                      }),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  // Breakdown vs Net toggle
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: context.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.border),
                     ),
-                    _RangePill(
-                      label: 'Month',
-                      selected: _showFullMonth,
-                      onTap: () => setState(() {
-                        _showFullMonth = true;
-                        _touchedIndex = -1;
-                      }),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _RangePill(
+                          label: 'Stacked',
+                          selected: _showBreakdown,
+                          onTap: () => setState(() {
+                            _showBreakdown = true;
+                            _touchedIndex = -1;
+                          }),
+                        ),
+                        _RangePill(
+                          label: 'Net Only',
+                          selected: !_showBreakdown,
+                          onTap: () => setState(() {
+                            _showBreakdown = false;
+                            _touchedIndex = -1;
+                          }),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  // 7 Days vs Month toggle
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: context.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: context.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _RangePill(
+                          label: '7 Days',
+                          selected: !_showFullMonth,
+                          onTap: () => setState(() {
+                            _showFullMonth = false;
+                            _touchedIndex = -1;
+                          }),
+                        ),
+                        _RangePill(
+                          label: 'Month',
+                          selected: _showFullMonth,
+                          onTap: () => setState(() {
+                            _showFullMonth = true;
+                            _touchedIndex = -1;
+                          }),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
           const SizedBox(height: 12),
 
-          // ── Legend Strip ───────────────────────────────────────────────────
+          // ── Semantic Legend Strip ──────────────────────────────────────────
           Wrap(
-            spacing: 14,
+            spacing: 12,
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const _LegendDot(color: AppColors.success, label: 'Target Met'),
-              const _LegendDot(color: AppColors.warning, label: 'Overtime'),
-              const _LegendDot(color: AppColors.primary, label: 'Under Target'),
+              const _LegendDot(color: AppColors.primary, label: 'Core Work'),
+              if (_showBreakdown) ...[
+                const _LegendDot(
+                  color: Color(0xFF8B5CF6),
+                  label: 'Work Activity',
+                ),
+                const _LegendDot(
+                  color: Color(0xFFFB7185),
+                  label: 'Breaks',
+                ),
+              ],
+              if (hasOvertime)
+                const _LegendDot(color: AppColors.warning, label: 'Overtime'),
               if (hasLivePoint)
-                const _LegendDot(color: AppColors.accent, label: 'In Progress'),
+                const _LegendDot(color: AppColors.accent, label: 'Live'),
               if (hasMissedPoint)
                 const _LegendDot(color: AppColors.error, label: 'No Out'),
               Row(
@@ -388,7 +493,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    'Shift Target (${targetHours.toStringAsFixed(1)}h)',
+                    'Target (${targetHours.toStringAsFixed(1)}h)',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -401,10 +506,10 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
           ),
           const SizedBox(height: 16),
 
-          // ── Bar Chart Area ─────────────────────────────────────────────────
+          // ── Stacked Bar Chart Area ─────────────────────────────────────────
           if (points.isEmpty)
             Container(
-              height: 196,
+              height: 204,
               width: double.infinity,
               decoration: BoxDecoration(
                 color: context.card,
@@ -437,7 +542,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Your daily hours chart will populate once you clock in.',
+                    'Your work, activity & break analytics will populate once you clock in.',
                     style: TextStyle(
                       fontSize: 12,
                       color: context.textSecondary,
@@ -448,7 +553,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
             )
           else
             SizedBox(
-              height: 196,
+              height: 204,
               child: BarChart(
                 BarChartData(
                   maxY: maxY,
@@ -460,8 +565,9 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                     drawVerticalLine: false,
                     horizontalInterval: yInterval,
                     getDrawingHorizontalLine: (value) => FlLine(
-                      color: context.border.withValues(alpha: 0.65),
+                      color: context.border.withValues(alpha: 0.55),
                       strokeWidth: 1,
+                      dashArray: [3, 3],
                     ),
                   ),
                   borderData: FlBorderData(show: false),
@@ -470,7 +576,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                       HorizontalLine(
                         y: targetHours,
                         color: AppColors.primary.withValues(alpha: 0.65),
-                        strokeWidth: 1.5,
+                        strokeWidth: 1.4,
                         dashArray: [5, 4],
                         label: HorizontalLineLabel(
                           show: true,
@@ -479,7 +585,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
-                            color: AppColors.primary.withValues(alpha: 0.85),
+                            color: AppColors.primary.withValues(alpha: 0.9),
                           ),
                           labelResolver: (_) =>
                               '${targetHours.toStringAsFixed(1)}h target',
@@ -507,8 +613,8 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                       getTooltipColor: (_) => const Color(0xFF0F172A),
                       tooltipRoundedRadius: 12,
                       tooltipPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
+                        horizontal: 13,
+                        vertical: 10,
                       ),
                       tooltipMargin: 10,
                       fitInsideHorizontally: true,
@@ -522,12 +628,14 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                         if (p.isLiveToday) tags.add('Live');
                         if (p.isMissedCheckout) tags.add('No Out');
                         if (p.isRemote) tags.add('WFH');
+                        if (p.isHighBreak) tags.add('High Break');
                         final header = tags.isEmpty
                             ? p.fullDateLabel
                             : '${p.fullDateLabel}  [${tags.join(' • ')}]';
 
-                        final lines = <TextSpan>[
-                          if (p.isMissedCheckout)
+                        final lines = <TextSpan>[];
+                        if (p.isMissedCheckout) {
+                          lines.add(
                             const TextSpan(
                               text: '\nNo Check-Out recorded',
                               style: TextStyle(
@@ -536,11 +644,13 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                                 fontWeight: FontWeight.w700,
                                 height: 1.5,
                               ),
-                            )
-                          else
+                            ),
+                          );
+                        } else {
+                          lines.add(
                             TextSpan(
                               text:
-                                  '\nNet: ${p.netHours.toStringAsFixed(1)}h  •  Gross: ${p.grossHours.toStringAsFixed(1)}h',
+                                  '\nNet Active: ${p.netHours.toStringAsFixed(1)}h  •  Gross: ${p.grossHours.toStringAsFixed(1)}h',
                               style: const TextStyle(
                                 color: Color(0xFFE2E8F0),
                                 fontSize: 11.5,
@@ -548,17 +658,42 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                                 height: 1.5,
                               ),
                             ),
-                        ];
+                          );
+                        }
 
-                        if (p.breakMinutes > 0) {
+                        if (p.workActivityMinutes > 0) {
+                          final detail = p.workDetails.isNotEmpty
+                              ? ' (${p.workDetails.join(', ')})'
+                              : '';
                           lines.add(
                             TextSpan(
-                              text: '\nBreak: ${_fmtMins(p.breakMinutes)}',
+                              text:
+                                  '\nWork Activity: ${_fmtMins(p.workActivityMinutes)}$detail',
                               style: const TextStyle(
-                                color: Color(0xFF94A3B8),
+                                color: Color(0xFFC4B5FD),
                                 fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                                height: 1.4,
+                                fontWeight: FontWeight.w600,
+                                height: 1.45,
+                              ),
+                            ),
+                          );
+                        }
+
+                        if (p.breakMinutes > 0) {
+                          final detail = p.breakDetails.isNotEmpty
+                              ? ' (${p.breakDetails.join(', ')})'
+                              : '';
+                          lines.add(
+                            TextSpan(
+                              text:
+                                  '\nBreaks: ${_fmtMins(p.breakMinutes)}$detail',
+                              style: TextStyle(
+                                color: p.isHighBreak
+                                    ? const Color(0xFFFCA5A5)
+                                    : const Color(0xFFFDA4AF),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                height: 1.45,
                               ),
                             ),
                           );
@@ -572,7 +707,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                                 color: Color(0xFFFBBF24),
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,
-                                height: 1.4,
+                                height: 1.45,
                               ),
                             ),
                           );
@@ -584,13 +719,13 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                           lines.add(
                             TextSpan(
                               text: outStr.isNotEmpty
-                                  ? '\n$inStr → $outStr'
-                                  : '\nIn at $inStr',
+                                  ? '\nShift log: $inStr → $outStr'
+                                  : '\nClocked in at $inStr',
                               style: const TextStyle(
                                 color: Color(0xFF94A3B8),
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.w500,
-                                height: 1.4,
+                                height: 1.45,
                               ),
                             ),
                           );
@@ -677,28 +812,10 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                   ),
                   barGroups: List.generate(points.length, (i) {
                     final p = points[i];
+                    final isAnyHovered = _touchedIndex != -1;
                     final isTouched = i == _touchedIndex;
-                    final bool hasOt = p.overtimeMinutes > 0;
-                    final bool metTarget = p.grossHours >= targetHours;
-
-                    final List<Color> gradientColors = p.isMissedCheckout
-                        ? const [Color(0xFFEF4444), Color(0xFFDC2626)]
-                        : (hasOt
-                            ? const [Color(0xFFF59E0B), Color(0xFFD97706)]
-                            : (metTarget
-                                ? const [Color(0xFF10B981), Color(0xFF059669)]
-                                : (p.isLiveToday
-                                    ? const [
-                                        Color(0xFF0EA5E9),
-                                        Color(0xFF0284C7),
-                                      ]
-                                    : const [
-                                        Color(0xFF6366F1),
-                                        Color(0xFF4F46E5),
-                                      ])));
-
-                    final double displayY =
-                        p.isMissedCheckout ? 0.45 : p.grossHours;
+                    final double dimAlpha =
+                        isAnyHovered && !isTouched ? 0.42 : 1.0;
 
                     final double barWidth = points.length <= 7
                         ? 26
@@ -708,17 +825,141 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                                 ? 15
                                 : (points.length <= 22 ? 11 : 8)));
 
+                    if (p.isMissedCheckout) {
+                      return BarChartGroupData(
+                        x: i,
+                        barRods: [
+                          BarChartRodData(
+                            toY: 0.45,
+                            width: barWidth,
+                            color: AppColors.error.withValues(alpha: dimAlpha),
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(6),
+                            ),
+                            backDrawRodData: BackgroundBarChartRodData(
+                              show: true,
+                              toY: maxY,
+                              color: context.card
+                                  .withValues(alpha: isDark ? 0.5 : 0.7),
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    final bool metTarget = p.grossHours >= targetHours;
+                    final Color coreColor = (metTarget
+                            ? AppColors.success
+                            : (p.isLiveToday
+                                ? AppColors.accent
+                                : AppColors.primary))
+                        .withValues(alpha: dimAlpha);
+
+                    if (!_showBreakdown) {
+                      // Clean Net Active Hours Only mode
+                      return BarChartGroupData(
+                        x: i,
+                        barRods: [
+                          BarChartRodData(
+                            toY: p.netHours,
+                            width: barWidth,
+                            color: coreColor,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(6),
+                            ),
+                            borderSide: isTouched
+                                ? BorderSide(
+                                    color: context.textPrimary
+                                        .withValues(alpha: 0.35),
+                                    width: 1.5,
+                                  )
+                                : BorderSide.none,
+                            backDrawRodData: BackgroundBarChartRodData(
+                              show: true,
+                              toY: maxY,
+                              color: context.card
+                                  .withValues(alpha: isDark ? 0.5 : 0.7),
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    // Stacked Breakdown: Core Work + Work Activity + Breaks + Overtime
+                    final double totalY = p.grossHours;
+                    final double otHrs = math.min(
+                      totalY,
+                      p.overtimeMinutes / 60.0,
+                    );
+                    final double nonOtTotal = math.max(0.0, totalY - otHrs);
+                    final double breakHrs = math.min(
+                      nonOtTotal,
+                      p.breakMinutes / 60.0,
+                    );
+                    final double activeNonOt =
+                        math.max(0.0, nonOtTotal - breakHrs);
+                    final double workActHrs = math.min(
+                      activeNonOt,
+                      p.workActivityMinutes / 60.0,
+                    );
+                    final double coreHrs =
+                        math.max(0.0, activeNonOt - workActHrs);
+
+                    final stackItems = <BarChartRodStackItem>[];
+                    double cursor = 0.0;
+
+                    if (coreHrs > 0) {
+                      stackItems.add(
+                        BarChartRodStackItem(
+                          cursor,
+                          cursor + coreHrs,
+                          coreColor,
+                        ),
+                      );
+                      cursor += coreHrs;
+                    }
+                    if (workActHrs > 0) {
+                      stackItems.add(
+                        BarChartRodStackItem(
+                          cursor,
+                          cursor + workActHrs,
+                          const Color(0xFF8B5CF6).withValues(alpha: dimAlpha),
+                        ),
+                      );
+                      cursor += workActHrs;
+                    }
+                    if (breakHrs > 0) {
+                      final brkColor = (p.isHighBreak
+                              ? AppColors.error
+                              : const Color(0xFFFB7185))
+                          .withValues(alpha: dimAlpha);
+                      stackItems.add(
+                        BarChartRodStackItem(
+                          cursor,
+                          cursor + breakHrs,
+                          brkColor,
+                        ),
+                      );
+                      cursor += breakHrs;
+                    }
+                    if (otHrs > 0) {
+                      stackItems.add(
+                        BarChartRodStackItem(
+                          cursor,
+                          totalY,
+                          AppColors.warning.withValues(alpha: dimAlpha),
+                        ),
+                      );
+                    }
+
                     return BarChartGroupData(
                       x: i,
                       barRods: [
                         BarChartRodData(
-                          toY: displayY,
+                          toY: totalY,
                           width: barWidth,
-                          gradient: LinearGradient(
-                            colors: gradientColors,
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                          ),
+                          color: coreColor,
+                          rodStackItems: stackItems,
                           borderRadius: const BorderRadius.vertical(
                             top: Radius.circular(6),
                           ),
@@ -733,7 +974,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                             show: true,
                             toY: maxY,
                             color: context.card
-                                .withValues(alpha: isDark ? 0.55 : 0.75),
+                                .withValues(alpha: isDark ? 0.5 : 0.7),
                           ),
                         ),
                       ],
@@ -747,9 +988,9 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
 
           const SizedBox(height: 14),
 
-          // ── Bottom Mini Analytics Summary Strip ────────────────────────────
+          // ── 4-Column Executive Analytics Footer Strip ──────────────────────
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
               color: context.card,
               borderRadius: BorderRadius.circular(14),
@@ -760,25 +1001,44 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                 children: [
                   Expanded(
                     child: _MiniMetric(
-                      label: 'Avg / Day',
-                      value: '${avgHours.toStringAsFixed(1)}h',
+                      label: 'Avg Net / Day',
+                      value: '${avgNetHours.toStringAsFixed(1)}h',
+                      hint: 'Gross ${avgGrossHours.toStringAsFixed(1)}h',
                       color: AppColors.primary,
                     ),
                   ),
                   VerticalDivider(
-                    width: 20,
+                    width: 18,
                     thickness: 1,
                     color: context.border,
                   ),
                   Expanded(
                     child: _MiniMetric(
-                      label: 'Total Breaks',
-                      value: _fmtMins(totalBreaks),
-                      color: AppColors.accent,
+                      label: 'Work Activity',
+                      value: _fmtMins(totalWorkActMins),
+                      hint: 'Meetings / Field',
+                      color: const Color(0xFF8B5CF6),
                     ),
                   ),
                   VerticalDivider(
-                    width: 20,
+                    width: 18,
+                    thickness: 1,
+                    color: context.border,
+                  ),
+                  Expanded(
+                    child: _MiniMetric(
+                      label: highBreakDays > 0
+                          ? 'Breaks ($highBreakDays high)'
+                          : 'Total Breaks',
+                      value: _fmtMins(totalBreakMins),
+                      hint: 'Lunch / Tea',
+                      color: highBreakDays > 0
+                          ? AppColors.error
+                          : const Color(0xFFFB7185),
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 18,
                     thickness: 1,
                     color: context.border,
                   ),
@@ -788,6 +1048,7 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                       value: totalOvertimeMins > 0
                           ? '+${_fmtMins(totalOvertimeMins)}'
                           : '0m',
+                      hint: otDays > 0 ? 'Extra logged' : 'Within shift',
                       color: totalOvertimeMins > 0
                           ? AppColors.warning
                           : context.textSecondary,
@@ -820,7 +1081,7 @@ class _RangePill extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
           color: selected ? context.surface : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
@@ -883,11 +1144,13 @@ class _LegendDot extends StatelessWidget {
 class _MiniMetric extends StatelessWidget {
   final String label;
   final String value;
+  final String? hint;
   final Color color;
 
   const _MiniMetric({
     required this.label,
     required this.value,
+    this.hint,
     required this.color,
   });
 
@@ -917,6 +1180,19 @@ class _MiniMetric extends StatelessWidget {
             color: color,
           ),
         ),
+        if (hint != null) ...[
+          const SizedBox(height: 1),
+          Text(
+            hint!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w500,
+              color: context.textSecondary.withValues(alpha: 0.8),
+            ),
+          ),
+        ],
       ],
     );
   }
