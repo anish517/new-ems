@@ -38,4 +38,5 @@ urlpatterns = [
     path('activities/end/', views.EndWorkActivityAPIView.as_view(), name='work-activity-end'),
 
     path('generate-report/', views.GenerateAttendanceReportAPIView.as_view(), name='generate-report'),
+    path('my-monthly-report/', views.MyMonthlyAttendanceReportAPIView.as_view(), name='my-monthly-report'),
 ]

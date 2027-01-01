@@ -5,7 +5,9 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:dio/dio.dart';
 import 'package:iconsax/iconsax.dart';
+import 'package:universal_html/html.dart' as html;
 import 'dart:async';
+import 'dart:convert';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/api_service.dart';
 import '../../../core/constants/app_constants.dart';
@@ -63,6 +65,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
   bool _isCheckedIn = false;
   bool _hasCheckedOutToday = false;
   bool _isLoading = false;
+  bool _downloadingReport = false;
   String? _checkInTime;
   int _completedSecondsToday = 0;
   int _elapsedSecondsToday = 0;
@@ -702,6 +705,67 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     return '${h}h ${m}m';
   }
 
+  Future<void> _downloadMyMonthlyAttendance() async {
+    if (_downloadingReport) return;
+    final user = ref.read(currentUserProvider);
+    if (user?.employeeId == null) {
+      _showSnack('No employee profile linked to this account.', AppColors.error);
+      return;
+    }
+
+    final selectedPeriod = ref.read(nepaliDateProvider);
+    final year = selectedPeriod.year;
+    final month = selectedPeriod.month ?? NepaliDateTime.now().month;
+    final monthStr = month.toString().padLeft(2, '0');
+    final filename = 'my_attendance_${year}_$monthStr.csv';
+
+    setState(() => _downloadingReport = true);
+    try {
+      if (kIsWeb) {
+        final res = await ApiService().get(
+          '${AppConstants.attendanceBase}/my-monthly-report/',
+          queryParams: {'year': year, 'month': month},
+        );
+        final csvData = res.data.toString();
+        final bytes = utf8.encode(csvData);
+        final blob = html.Blob([bytes], 'text/csv;charset=utf-8');
+        final urlObj = html.Url.createObjectUrlFromBlob(blob);
+        html.AnchorElement(href: urlObj)
+          ..setAttribute('download', filename)
+          ..click();
+        html.Url.revokeObjectUrl(urlObj);
+        if (mounted) {
+          _showSnack('Downloaded $filename', AppColors.success);
+        }
+      } else {
+        final token = await ApiService().getAccessToken();
+        if (token == null || token.isEmpty) {
+          _showSnack('Please sign in again to download.', AppColors.error);
+          return;
+        }
+        final uri = Uri.parse(
+          '${AppConstants.baseUrl}${AppConstants.attendanceBase}/my-monthly-report/?year=$year&month=$month&token=$token',
+        );
+        final launched =
+            await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (mounted) {
+          _showSnack(
+            launched
+                ? 'Downloading attendance report ($year-$monthStr)...'
+                : 'Unable to open browser to download report.',
+            launched ? AppColors.success : AppColors.error,
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        _showSnack(ApiService.getErrorMessage(e), AppColors.error);
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingReport = false);
+    }
+  }
+
   Future<void> _loadStats() async {
     try {
       final user = ref.read(currentUserProvider);
@@ -717,13 +781,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
     try {
       final user = ref.read(currentUserProvider);
       if (user?.employeeId == null) return;
-      final res =
-          await ApiService().get('${AppConstants.attendanceBase}/list/');
+      final res = await ApiService().get(
+        '${AppConstants.attendanceBase}/list/',
+        queryParams: {'employee': user!.employeeId},
+      );
       if (!mounted) return;
       final all =
           res.data is List ? res.data as List : (res.data['results'] ?? []);
       final myLogs =
-          all.where((a) => a['employee_id'] == user?.employeeId).toList();
+          all.where((a) => a['employee_id'] == user.employeeId).toList();
       setState(() {
         _dailyHistory = myLogs;
         _historyFetchedAt = DateTime.now();
@@ -2669,6 +2735,57 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                                       ),
                                     ),
                                   ),
+                                if (!isAdmin)
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: _downloadingReport
+                                          ? null
+                                          : _downloadMyMonthlyAttendance,
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.success
+                                              .withValues(alpha: 0.1),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                              color: AppColors.success,
+                                              width: 1.2),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _downloadingReport
+                                                ? const SizedBox(
+                                                    width: 14,
+                                                    height: 14,
+                                                    child:
+                                                        CircularProgressIndicator(
+                                                      strokeWidth: 2,
+                                                      color: AppColors.success,
+                                                    ),
+                                                  )
+                                                : const Icon(
+                                                    Iconsax.document_download,
+                                                    size: 15,
+                                                    color: AppColors.success),
+                                            const SizedBox(width: 6),
+                                            const Text(
+                                              'Download CSV',
+                                              style: TextStyle(
+                                                color: AppColors.success,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 if (isAdmin)
                                   Material(
                                     color: Colors.transparent,
@@ -2791,6 +2908,55 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen>
                             ),
                             const SizedBox(width: 16),
                             if (!isAdmin) ...[
+                              Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  onTap: _downloadingReport
+                                      ? null
+                                      : _downloadMyMonthlyAttendance,
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 14, vertical: 10),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.success
+                                          .withValues(alpha: 0.1),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                          color: AppColors.success, width: 1.2),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _downloadingReport
+                                            ? const SizedBox(
+                                                width: 15,
+                                                height: 15,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: AppColors.success,
+                                                ),
+                                              )
+                                            : const Icon(
+                                                Iconsax.document_download,
+                                                size: 16,
+                                                color: AppColors.success),
+                                        const SizedBox(width: 8),
+                                        const Text(
+                                          'Download CSV',
+                                          style: TextStyle(
+                                            color: AppColors.success,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               Material(
                                 color: Colors.transparent,
                                 child: InkWell(

@@ -17,6 +17,7 @@ class _DailyPoint {
   final String overtimeLabel;
   final bool isRemote;
   final bool isLiveToday;
+  final bool isMissedCheckout;
   final String? checkInTime;
   final String? checkOutTime;
 
@@ -32,6 +33,7 @@ class _DailyPoint {
     required this.overtimeLabel,
     required this.isRemote,
     required this.isLiveToday,
+    required this.isMissedCheckout,
     this.checkInTime,
     this.checkOutTime,
   });
@@ -199,6 +201,15 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
       final otLabel =
           otLabelRaw.isNotEmpty ? otLabelRaw : (otMins > 0 ? '+${_fmtMins(otMins)} OT' : '');
 
+      final isLive = isActiveToday && widget.isCheckedIn;
+      final checkInStr = raw['check_in_time']?.toString();
+      final checkOutStr = raw['check_out_time']?.toString();
+      final bool isMissedCheckout = !isLive &&
+          gross <= 0.01 &&
+          checkInStr != null &&
+          checkInStr.isNotEmpty &&
+          (checkOutStr == null || checkOutStr.isEmpty);
+
       parsed.add(
         _DailyPoint(
           rawDate: dateStr,
@@ -211,9 +222,10 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
           overtimeMinutes: otMins < 0 ? 0 : otMins,
           overtimeLabel: otLabel,
           isRemote: raw['is_remote'] == true,
-          isLiveToday: isActiveToday && widget.isCheckedIn,
-          checkInTime: raw['check_in_time']?.toString(),
-          checkOutTime: raw['check_out_time']?.toString(),
+          isLiveToday: isLive,
+          isMissedCheckout: isMissedCheckout,
+          checkInTime: checkInStr,
+          checkOutTime: checkOutStr,
         ),
       );
     }
@@ -233,21 +245,30 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
     final targetHours = _computeShiftTargetHours();
     final points = _buildPoints();
 
-    final double avgHours = points.isEmpty
+    final completedPoints = points
+        .where((p) => !p.isLiveToday && !p.isMissedCheckout && p.grossHours > 0)
+        .toList();
+    final avgSource = completedPoints.isNotEmpty
+        ? completedPoints
+        : points.where((p) => p.grossHours > 0).toList();
+    final double avgHours = avgSource.isEmpty
         ? 0.0
-        : points.fold<double>(0.0, (s, p) => s + p.grossHours) / points.length;
+        : avgSource.fold<double>(0.0, (s, p) => s + p.grossHours) /
+            avgSource.length;
     final int totalBreaks =
         points.fold<int>(0, (s, p) => s + p.breakMinutes);
     final int totalOvertimeMins =
         points.fold<int>(0, (s, p) => s + p.overtimeMinutes);
     final int otDays = points.where((p) => p.overtimeMinutes > 0).length;
+    final bool hasLivePoint = points.any((p) => p.isLiveToday);
+    final bool hasMissedPoint = points.any((p) => p.isMissedCheckout);
 
     double maxVal = targetHours;
     for (final p in points) {
       if (p.grossHours > maxVal) maxVal = p.grossHours;
     }
-    final double maxY = math.max(9.0, ((maxVal + 1.5) / 3.0).ceil() * 3.0);
-    final double yInterval = maxY <= 12 ? 3.0 : 4.0;
+    final double maxY = math.max(8.0, ((maxVal + 1.2) / 2.0).ceil() * 2.0);
+    final double yInterval = maxY <= 10 ? 2.0 : (maxY <= 15 ? 3.0 : 4.0);
 
     return Container(
       width: double.infinity,
@@ -350,6 +371,10 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
               const _LegendDot(color: AppColors.success, label: 'Target Met'),
               const _LegendDot(color: AppColors.warning, label: 'Overtime'),
               const _LegendDot(color: AppColors.primary, label: 'Under Target'),
+              if (hasLivePoint)
+                const _LegendDot(color: AppColors.accent, label: 'In Progress'),
+              if (hasMissedPoint)
+                const _LegendDot(color: AppColors.error, label: 'No Out'),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -495,22 +520,34 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                         final p = points[groupIndex];
                         final tags = <String>[];
                         if (p.isLiveToday) tags.add('Live');
+                        if (p.isMissedCheckout) tags.add('No Out');
                         if (p.isRemote) tags.add('WFH');
                         final header = tags.isEmpty
                             ? p.fullDateLabel
                             : '${p.fullDateLabel}  [${tags.join(' • ')}]';
 
                         final lines = <TextSpan>[
-                          TextSpan(
-                            text:
-                                '\nNet: ${p.netHours.toStringAsFixed(1)}h  •  Gross: ${p.grossHours.toStringAsFixed(1)}h',
-                            style: const TextStyle(
-                              color: Color(0xFFE2E8F0),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              height: 1.5,
+                          if (p.isMissedCheckout)
+                            const TextSpan(
+                              text: '\nNo Check-Out recorded',
+                              style: TextStyle(
+                                color: Color(0xFFFCA5A5),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.5,
+                              ),
+                            )
+                          else
+                            TextSpan(
+                              text:
+                                  '\nNet: ${p.netHours.toStringAsFixed(1)}h  •  Gross: ${p.grossHours.toStringAsFixed(1)}h',
+                              style: const TextStyle(
+                                color: Color(0xFFE2E8F0),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.5,
+                              ),
                             ),
-                          ),
                         ];
 
                         if (p.breakMinutes > 0) {
@@ -644,21 +681,38 @@ class _AttendanceAnalyticsChartState extends State<AttendanceAnalyticsChart> {
                     final bool hasOt = p.overtimeMinutes > 0;
                     final bool metTarget = p.grossHours >= targetHours;
 
-                    final List<Color> gradientColors = hasOt
-                        ? const [Color(0xFFF59E0B), Color(0xFFD97706)]
-                        : (metTarget
-                            ? const [Color(0xFF10B981), Color(0xFF059669)]
-                            : const [Color(0xFF6366F1), Color(0xFF4F46E5)]);
+                    final List<Color> gradientColors = p.isMissedCheckout
+                        ? const [Color(0xFFEF4444), Color(0xFFDC2626)]
+                        : (hasOt
+                            ? const [Color(0xFFF59E0B), Color(0xFFD97706)]
+                            : (metTarget
+                                ? const [Color(0xFF10B981), Color(0xFF059669)]
+                                : (p.isLiveToday
+                                    ? const [
+                                        Color(0xFF0EA5E9),
+                                        Color(0xFF0284C7),
+                                      ]
+                                    : const [
+                                        Color(0xFF6366F1),
+                                        Color(0xFF4F46E5),
+                                      ])));
+
+                    final double displayY =
+                        p.isMissedCheckout ? 0.45 : p.grossHours;
 
                     final double barWidth = points.length <= 7
                         ? 26
-                        : (points.length <= 15 ? 16 : 10);
+                        : (points.length <= 10
+                            ? 20
+                            : (points.length <= 16
+                                ? 15
+                                : (points.length <= 22 ? 11 : 8)));
 
                     return BarChartGroupData(
                       x: i,
                       barRods: [
                         BarChartRodData(
-                          toY: p.grossHours,
+                          toY: displayY,
                           width: barWidth,
                           gradient: LinearGradient(
                             colors: gradientColors,

@@ -1684,6 +1684,107 @@ class AttendanceDeduplicationAndUniquenessTests(TestCase):
         self.assertFalse(CheckInOut.objects.filter(pk=phantom_open.pk).exists())
 
 
+class MyMonthlyAttendanceReportTests(TestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(name="Report Org")
+        self.dept = Department.objects.create(organization=self.org, department_name="Eng")
+        self.post = Post.objects.create(department=self.dept, title="Dev")
+
+        self.user_a = Account.objects.create(
+            email="emp.a@test.com", first_name="Emp", last_name="Alpha"
+        )
+        self.user_a.set_password("pass1234")
+        self.user_a.save()
+        self.emp_a = Employee.objects.create(
+            user=self.user_a,
+            post=self.post,
+            phone_no="9800000101",
+            official_email="emp.a@test.com",
+            personal_email="emp.a.p@test.com",
+            father_name="Father A",
+        )
+
+        self.user_b = Account.objects.create(
+            email="emp.b@test.com", first_name="Emp", last_name="Beta"
+        )
+        self.user_b.set_password("pass1234")
+        self.user_b.save()
+        self.emp_b = Employee.objects.create(
+            user=self.user_b,
+            post=self.post,
+            phone_no="9800000102",
+            official_email="emp.b@test.com",
+            personal_email="emp.b.p@test.com",
+            father_name="Father B",
+        )
+        self.client = APIClient()
+
+    def test_unauthenticated_cannot_download(self):
+        res = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=9')
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_employee_downloads_only_own_monthly_csv(self):
+        from attendance.models import WorkActivityLog
+
+        d1 = nepali_date(2083, 9, 10)
+        d2 = nepali_date(2083, 9, 11)
+        att_a = Attendance.objects.create(
+            organization=self.org, employee=self.emp_a, date=d1, is_remote=True
+        )
+        CheckInOut.objects.create(
+            attendance=att_a,
+            check_in=time(9, 30, 0),
+            check_out=time(17, 30, 0),
+            overtime_minutes=30,
+        )
+        WorkActivityLog.objects.create(
+            organization=self.org,
+            employee=self.emp_a,
+            date=d1,
+            category='lunch',
+            is_break=True,
+            start_time=time(13, 0, 0),
+            end_time=time(13, 30, 0),
+            duration_minutes=30,
+        )
+
+        # Other employee's record in same month — must NEVER leak into emp_a's CSV
+        att_b = Attendance.objects.create(
+            organization=self.org, employee=self.emp_b, date=d2, is_remote=False
+        )
+        CheckInOut.objects.create(
+            attendance=att_b,
+            check_in=time(9, 0, 0),
+            check_out=time(18, 0, 0),
+        )
+
+        self.client.force_authenticate(user=self.user_a)
+        res = self.client.get(
+            f'/api/attendance/my-monthly-report/?year=2083&month=9&employee={self.emp_b.id}'
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn('text/csv', res['Content-Type'])
+        self.assertIn('my_attendance_', res['Content-Disposition'])
+
+        body = res.content.decode('utf-8')
+        self.assertIn('2083-09-10', body)
+        self.assertIn('Remote (WFH)', body)
+        self.assertIn('8.00h', body)
+        self.assertIn('30m', body)
+        self.assertIn('7.50h', body)
+        self.assertIn('+30m', body)
+        self.assertIn('emp.a@test.com', body)
+        # Ensure Emp Beta's attendance date & email are completely excluded
+        self.assertNotIn('2083-09-11', body)
+        self.assertNotIn('emp.b@test.com', body)
+
+    def test_invalid_month_returns_400(self):
+        self.client.force_authenticate(user=self.user_a)
+        res = self.client.get('/api/attendance/my-monthly-report/?year=2083&month=15')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+
 
 
 

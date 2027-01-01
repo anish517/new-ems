@@ -1361,6 +1361,169 @@ class GenerateAttendanceReportAPIView(APIView):
         return response
 
 
+class MyMonthlyAttendanceReportAPIView(APIView):
+    """
+    Allows an authenticated employee to download a detailed day-by-day CSV
+    of ONLY their own attendance for a given Nepali (B.S.) year and month.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        user = request.user
+        if not user or not user.is_authenticated:
+            token = request.GET.get('token')
+            if token:
+                try:
+                    from rest_framework_simplejwt.authentication import JWTAuthentication
+                    validated = JWTAuthentication().get_validated_token(token)
+                    user = JWTAuthentication().get_user(validated)
+                except Exception:
+                    pass
+        if not user or not user.is_authenticated:
+            return Response(
+                {'error': 'Authentication credentials were not provided.'},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        employee = getattr(user, 'employee', None)
+        if not employee:
+            return Response(
+                {'error': 'No employee profile is linked to this account.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now_np = nepali_datetime.datetime.now()
+        year_str = request.GET.get('year') or request.GET.get('nepali_year')
+        month_str = request.GET.get('month') or request.GET.get('nepali_month')
+        try:
+            year = int(year_str) if year_str else now_np.year
+            month = int(month_str) if month_str else now_np.month
+        except ValueError:
+            return Response(
+                {'error': 'Year and month must be valid integers.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not (1 <= month <= 12):
+            return Response(
+                {'error': 'Month must be between 1 and 12.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        org = getattr(employee, 'organization', None)
+        if org:
+            sync_auto_checkout_for_org(org, now_np=now_np)
+
+        all_attendances = (
+            Attendance.objects.filter(employee=employee)
+            .prefetch_related('check_ins_outs')
+            .order_by('date')
+        )
+        monthly_attendances = [
+            a for a in all_attendances
+            if getattr(a.date, 'year', None) == year and getattr(a.date, 'month', None) == month
+        ]
+
+        # Group break minutes by B.S. date string
+        monthly_breaks = [
+            act for act in WorkActivityLog.objects.filter(employee=employee, is_break=True)
+            if getattr(act.date, 'year', None) == year and getattr(act.date, 'month', None) == month
+        ]
+        breaks_by_date = {}
+        for act in monthly_breaks:
+            dkey = str(act.date)
+            breaks_by_date[dkey] = breaks_by_date.get(dkey, 0) + int(act.duration_minutes or 0)
+
+        def _fmt_hm(total_minutes):
+            h_val, m_val = divmod(max(0, int(total_minutes)), 60)
+            return f'{h_val}h {m_val}m' if h_val > 0 else f'{m_val}m'
+
+        def _fmt_time(t):
+            if not t:
+                return '-'
+            return str(t).split('.')[0]
+
+        import re
+        from django.http import HttpResponse
+        safe_name = re.sub(r'[^a-zA-Z0-9]+', '_', str(employee)).strip('_').lower() or 'employee'
+        filename = f'my_attendance_{safe_name}_{year}_{month:02d}.csv'
+
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+
+        writer = csv.writer(response)
+        writer.writerow([
+            'Date (B.S.)',
+            'Check-In Time',
+            'Check-Out Time',
+            'Work Mode',
+            'Gross Hours',
+            'Break Time',
+            'Net Active Hours',
+            'Overtime',
+            'Status',
+        ])
+
+        today_bs = now_np.date()
+        total_gross_sec = 0
+        total_break_mins = 0
+        total_ot_mins = 0
+        present_days = 0
+
+        for att in monthly_attendances:
+            cios = list(att.check_ins_outs.all().order_by('id'))
+            if not cios:
+                continue
+            present_days += 1
+            first_in = cios[0].check_in
+            last_closed = next((c for c in reversed(cios) if c.check_out is not None), None)
+            has_open = any(c.check_out is None for c in cios)
+            is_auto = any(getattr(c, 'is_auto_checked_out', False) for c in cios)
+
+            gross_sec = int(att.total_working_hours[1] or 0)
+            total_gross_sec += gross_sec
+            day_break_mins = breaks_by_date.get(str(att.date), 0)
+            total_break_mins += day_break_mins
+            net_sec = max(0, gross_sec - (day_break_mins * 60))
+
+            day_ot_mins = max((int(c.overtime_minutes or 0) for c in cios), default=0)
+            total_ot_mins += day_ot_mins
+
+            if att.date == today_bs and has_open:
+                day_status = 'Active (Clocked In)'
+            elif has_open and last_closed is None:
+                day_status = 'Missed Check-Out'
+            elif is_auto:
+                day_status = 'Auto Checked Out'
+            else:
+                day_status = 'Present'
+
+            writer.writerow([
+                str(att.date),
+                _fmt_time(first_in),
+                _fmt_time(last_closed.check_out if last_closed else None),
+                'Remote (WFH)' if att.is_remote else 'In-Office',
+                f'{gross_sec / 3600:.2f}h',
+                _fmt_hm(day_break_mins),
+                f'{net_sec / 3600:.2f}h',
+                f'+{_fmt_hm(day_ot_mins)}' if day_ot_mins > 0 else '0m',
+                day_status,
+            ])
+
+        total_net_sec = max(0, total_gross_sec - (total_break_mins * 60))
+        writer.writerow([])
+        writer.writerow(['Monthly Summary'])
+        writer.writerow(['Employee', str(employee)])
+        writer.writerow(['Email', user.email])
+        writer.writerow(['Period (B.S.)', f'{year}-{month:02d}'])
+        writer.writerow(['Days Present', present_days])
+        writer.writerow(['Total Gross Hours', _fmt_hm(total_gross_sec // 60)])
+        writer.writerow(['Total Break Time', _fmt_hm(total_break_mins)])
+        writer.writerow(['Total Net Active Hours', _fmt_hm(total_net_sec // 60)])
+        writer.writerow(['Total Overtime', f'+{_fmt_hm(total_ot_mins)}' if total_ot_mins > 0 else '0m'])
+
+        return response
+
+
 class RemoteWorkRequestListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
